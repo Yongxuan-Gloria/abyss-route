@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang=zh-CN>
+<head>
+<meta charset=utf-8>
+<title>深渊航线 · A* 潜艇导航</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=theme-color content=#03131c>
+<style>
+/* The class on <body> is the state of the page:
+   l = loading, m = menu, g = in the scene (g p while the mouse is captured), l e = failed to start */
+html { background: #03131c; }
+body {
+  position: fixed; top: 0; left: 0; width: 100%; height: 100%; margin: 0; overflow: hidden;
+  background: radial-gradient(#0b3a4d, #03131c 70%);
+  font: 700 clamp(13px, .7vw + .9vh, 36px)/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #e8fbff;
+  -webkit-user-select: none; user-select: none;
+}
+/* a phone held upright gets the whole page turned on its side, so the scene is always landscape */
+@media (orientation: portrait) and (pointer: coarse) {
+  body { width: 100dvh; height: 100dvw; transform-origin: 0 0; transform: rotate(90deg) translateY(-100%); }
+}
+
+/* the scene: blurred and dimmed behind the menu, comes into focus when you dive */
+canvas {
+  position: absolute; width: 100%; height: 100%; touch-action: none; cursor: crosshair;
+  transition: filter 1s, transform 1s, opacity 2s;
+}
+body:not(.g) canvas { filter: blur(1vmax) brightness(.5); transform: scale(1.06); }
+#u { cursor: default; }
+.l canvas { opacity: 0; }
+
+/* menu: the loading bar and the buttons share one grid cell, so nothing jumps when they swap */
+#m {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: min(2.2em, 6vmin);
+  padding: 1em 1em 4.5em; text-align: center; background: radial-gradient(#03131c00 30%, #03131ccc);
+  transition: opacity .5s, visibility .5s;
+}
+.g #m, .m #l, .l #g { opacity: 0; visibility: hidden; }
+h1 {
+  margin: 0; font: 900 4em/1.1 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; letter-spacing: .12em;
+  color: #0000; background: linear-gradient(#fff 25%, #7ff3ff 60%, #14a9c4);
+  -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 .06em .2em #000c);
+}
+p { margin: 0; }
+#a { display: grid; width: 34em; max-width: 100%; }
+#t { margin-top: -.6em; color: #7ff3ff; letter-spacing: .2em; font-size: 1.05em; }
+#r { padding: 1em 1.4em; border-radius: .7em; background: #03131cb3; font-weight: 500; text-align: left; line-height: 1.7; }
+#r b { color: #ffc35a; }
+#a > * { grid-area: 1/1; transition: opacity .8s, visibility .8s; }
+#s, #w, #q, #k, #h { font-size: .8em; letter-spacing: .12em; text-transform: uppercase; }
+#w { margin-top: 1.2em; color: #7ff3ff; text-wrap: balance; }
+
+/* loading bar */
+#p {
+  height: .5em; margin: .4em 0 1em; overflow: hidden; border-radius: 1em; background: #03131c;
+  box-shadow: 0 0 0 2px #7ff3ff80, 0 0 1.5em #14a9c4;
+}
+#b {
+  display: block; height: 100%; background: linear-gradient(90deg, #14a9c4, #9ff6ff);
+  transform: scaleX(0); transform-origin: 0; will-change: transform;
+}
+.e #p { visibility: hidden; }
+.e #s { font-size: 1.1em; letter-spacing: 0; text-transform: none; }
+
+/* buttons */
+button, a {
+  display: flex; align-items: center; justify-content: center; gap: .6em; padding: .8em 1.4em; border: 0;
+  border-radius: .5em; background: #fff; box-shadow: inset 0 -.2em #0003, 0 .3em 1em #0009;
+  font: 800 1em/1.2 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; letter-spacing: .12em; text-decoration: none;
+  color: #03222d; cursor: pointer; transition: transform .12s, filter .12s;
+}
+button:hover, a:hover { transform: translateY(-.12em); filter: brightness(1.15); }
+button:active, a:active { transform: translateY(.1em); filter: brightness(.9); }
+:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+#g { display: grid; gap: min(1.2em, 3.5vmin); }
+#d {
+  padding: .9em; background: linear-gradient(#9ff6ff, #19c3d6); font-size: 1.3em;
+  box-shadow: inset 0 -.2em #0003, 0 0 2em #19c3d6b3;
+}
+
+/* GitHub and Ko-fi: always at the bottom of the menu, in their own colours */
+#f { position: absolute; left: 0; right: 0; bottom: 1.2em; font-size: .7em; font-weight: 500; color: #7ff3ffaa; }
+
+/* dark plates under the dive button: detail level, list of controls, touch hint */
+#q, #k, #h { padding: 1em 1.6em; border-radius: .7em; background: #03131cb3; }
+
+/* detail level: three buttons in a row, the current one lit */
+#q { display: flex; align-items: center; gap: .4em; padding: .4em; }
+#q span { flex: 1; color: #7ff3ff; }
+#q button { flex: 1.2; padding: .7em 0; background: none; box-shadow: none; color: #e8fbff; }
+#q button:hover { background: #7ff3ff33; }
+#q .on { background: linear-gradient(#9ff6ff, #19c3d6); box-shadow: inset 0 -.2em #0003; color: #03222d; pointer-events: none; }
+
+/* list of controls: two groups, key caps right-aligned against their labels */
+#k { display: flex; justify-content: center; gap: 2em; text-align: left; }
+#k p { display: grid; grid-template-columns: auto auto; align-content: start; align-items: center; gap: .55em .9em; }
+#k p + p { padding-left: 2em; border-left: 2px solid #7ff3ff40; }
+#k i { display: flex; justify-self: end; align-items: center; gap: .25em; font-style: normal; }
+#k b {
+  min-width: 1.1em; padding: .2em .5em; border-radius: .35em; background: #e8fbff;
+  box-shadow: inset 0 -.15em #0004; color: #03222d; text-align: center;
+}
+#h { display: none; }
+@media (pointer: coarse), (max-height: 30em) {
+  #k { display: none; }
+}
+@media (pointer: coarse) {
+  #h { display: block; }
+}
+
+/* in the scene: a small menu button (hidden while the mouse is captured, Esc does the same) and the stats line */
+#o {
+  position: absolute; top: .6em; right: .6em; display: none; padding: .3em .6em; background: #03222dd9;
+  box-shadow: inset 0 0 0 2px #7ff3ff, 0 .3em 1em #0009; font-size: 1.3em; color: #e8fbff; opacity: .8;
+}
+
+#i {
+  position: absolute; top: 1em; left: 1.2em; margin: 0; font: .8em/1.6 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap; text-shadow: 0 1px 4px #000; pointer-events: none;
+}
+</style>
+</head>
+<body class=l>
+<canvas id=c></canvas>
+<canvas id=u></canvas>
+<div id=m>
+  <h1>深渊航线</h1>
+  <p id=t>CS5800 期末项目 · 用 A* 规划潜艇航线</p>
+  <div id=a>
+    <div id=l><div id=p><i id=b></i></div><p id=s>下潜中…</p><p id=w hidden>建议使用 Google Chrome 获得最佳体验</p></div>
+    <div id=g>
+      <p id=r>驾驶潜艇把货物送到<b>交货点</b>。转向不耗燃料；前进、上浮、下潜一格耗燃料（顺流 0.5，逆流 2，穿过海带林 +1）。
+        每进入一格<b>声呐覆盖区</b>就被照到一次，照到 3 次或燃料耗尽即失败。
+        舷窗外的<b>金色浮标</b>是 A* 算出的航线，代价 = 燃料 + w × 进入声呐格数。</p>
+      <button id=d>开始下潜</button>
+      <p id=q><span>画质</span><button>低</button><button>中</button><button>高</button></p>
+      <div id=k>
+        <p>
+          <i><b>←</b><b>→</b></i>转向 90°
+          <i><b>↑</b></i>前进一格
+          <i><b>E</b><b>Q</b></i>上浮 / 下潜
+          <i><b>空格</b></i>按建议走一步
+        </p>
+        <p>
+          <i><b>1</b><b>2</b><b>3</b></i>h 模式
+          <i><b>[</b><b>]</b></i>躲声呐权重 w
+          <i><b>R</b><b>N</b></i>重来 / 新海域
+          <i><b>Esc</b></i>菜单
+        </p>
+      </div>
+    </div>
+  </div>
+  <p id=f>场景基于 Abyssal Garden（MIT 许可，© 2026 Maksymilian Dendura）</p>
+</div>
+<pre id=i></pre>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>
