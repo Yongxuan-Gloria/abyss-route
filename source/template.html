@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang=zh-CN>
+<html lang=en>
 <head>
 <meta charset=utf-8>
-<title>深渊航线 · A* 潜艇导航</title>
+<title>Abyss Route · A* Submarine Navigation</title>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <meta name=theme-color content=#03131c>
 <style>
@@ -12,7 +12,7 @@ html { background: #03131c; }
 body {
   position: fixed; top: 0; left: 0; width: 100%; height: 100%; margin: 0; overflow: hidden;
   background: radial-gradient(#0b3a4d, #03131c 70%);
-  font: 700 clamp(13px, .7vw + .9vh, 36px)/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #e8fbff;
+  font: 700 clamp(13px, .7vw + .9vh, 36px)/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8fbff;
   -webkit-user-select: none; user-select: none;
 }
 /* a phone held upright gets the whole page turned on its side, so the scene is always landscape */
@@ -37,7 +37,7 @@ body:not(.g) canvas { filter: blur(1vmax) brightness(.5); transform: scale(1.06)
 }
 .g #m, .m #l, .l #g { opacity: 0; visibility: hidden; }
 h1 {
-  margin: 0; font: 900 4em/1.1 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; letter-spacing: .12em;
+  margin: 0; font: 900 4em/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .06em; text-transform: uppercase;
   color: #0000; background: linear-gradient(#fff 25%, #7ff3ff 60%, #14a9c4);
   -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 .06em .2em #000c);
 }
@@ -66,7 +66,7 @@ p { margin: 0; }
 button, a {
   display: flex; align-items: center; justify-content: center; gap: .6em; padding: .8em 1.4em; border: 0;
   border-radius: .5em; background: #fff; box-shadow: inset 0 -.2em #0003, 0 .3em 1em #0009;
-  font: 800 1em/1.2 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; letter-spacing: .12em; text-decoration: none;
+  font: 800 1em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; text-decoration: none;
   color: #03222d; cursor: pointer; transition: transform .12s, filter .12s;
 }
 button:hover, a:hover { transform: translateY(-.12em); filter: brightness(1.15); }
@@ -124,33 +124,33 @@ button:active, a:active { transform: translateY(.1em); filter: brightness(.9); }
 <canvas id=c></canvas>
 <canvas id=u></canvas>
 <div id=m>
-  <h1>深渊航线</h1>
-  <p id=t>CS5800 期末项目 · 用 A* 规划潜艇航线</p>
+  <h1>Abyss Route</h1>
+  <p id=t>CS5800 final project · A* plans the submarine's route</p>
   <div id=a>
-    <div id=l><div id=p><i id=b></i></div><p id=s>下潜中…</p><p id=w hidden>建议使用 Google Chrome 获得最佳体验</p></div>
+    <div id=l><div id=p><i id=b></i></div><p id=s>Diving…</p><p id=w hidden>Best experienced in Google Chrome</p></div>
     <div id=g>
-      <p id=r>驾驶潜艇把货物送到<b>交货点</b>。转向不耗燃料；前进、上浮、下潜一格耗燃料（顺流 0.5，逆流 2，穿过海带林 +1）。
-        每进入一格<b>声呐覆盖区</b>就被照到一次，照到 3 次或燃料耗尽即失败。
-        舷窗外的<b>金色浮标</b>是 A* 算出的航线，代价 = 燃料 + w × 进入声呐格数。</p>
-      <button id=d>开始下潜</button>
-      <p id=q><span>画质</span><button>低</button><button>中</button><button>高</button></p>
+      <p id=r>Pilot the submarine and deliver the cargo to the <b>drop-off</b>. Turning is free; moving one cell forward, up or down burns fuel
+        (0.5 riding a current, 2 against it, +1 through kelp). Every entry into a <b>sonar zone</b> is a detection: 3 detections or an empty tank and the mission fails.
+        The <b>golden beacons</b> are the route A* plans, with cost = fuel + w × sonar cells entered.</p>
+      <button id=d>Dive</button>
+      <p id=q><span>Quality</span><button>Low</button><button>Medium</button><button>High</button></p>
       <div id=k>
         <p>
-          <i><b>←</b><b>→</b></i>转向 90°
-          <i><b>↑</b></i>前进一格
-          <i><b>E</b><b>Q</b></i>上浮 / 下潜
-          <i><b>空格</b></i>按建议走一步
+          <i><b>←</b><b>→</b></i>Turn 90°
+          <i><b>↑</b></i>Forward one cell
+          <i><b>E</b><b>Q</b></i>Rise / dive
+          <i><b>Space</b></i>Take A*'s next step
         </p>
         <p>
-          <i><b>1</b><b>2</b><b>3</b></i>h 模式
-          <i><b>[</b><b>]</b></i>躲声呐权重 w
-          <i><b>R</b><b>N</b></i>重来 / 新海域
-          <i><b>Esc</b></i>菜单
+          <i><b>1</b><b>2</b><b>3</b></i>h mode
+          <i><b>[</b><b>]</b></i>Sonar weight w
+          <i><b>M</b></i>Tactical map
+          <i><b>Esc</b></i>Menu
         </p>
       </div>
     </div>
   </div>
-  <p id=f>场景基于 Abyssal Garden（MIT 许可，© 2026 Maksymilian Dendura）</p>
+  <p id=f>Scene based on Abyssal Garden (MIT license, © 2026 Maksymilian Dendura)</p>
 </div>
 <pre id=i></pre>
 <script>

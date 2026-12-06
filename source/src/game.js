@@ -7,9 +7,9 @@
 // step cost (a -> b in direction d) = fuel(a, d, b) + w * sonar(b)
 //   fuel  = 1 base, 0.5 with the current of cell a, 2 against it; +1 when b is kelp
 //   sonar = 1 when b is covered by a sonar station (each such entry is also one "hit" in the game)
-// h modes: 安全 = 0.5 x Manhattan (never above the true cost: every step costs >= 0.5)
-//          大胆 = 2 x Manhattan (can overestimate: fewer expansions, may miss the best route)
-//          不估计 = 0 (Dijkstra)
+// h modes: Safe = 0.5 x Manhattan (never above the true cost: every step costs >= 0.5)
+//          Bold = 2 x Manhattan (can overestimate: fewer expansions, may miss the best route)
+//          None = 0 (Dijkstra)
 // h* (the true lowest cost to the goal from every cell) comes from one reverse Dijkstra from the goal.
 
 const GS = 3, GX0 = -42, GY0 = -53, GZ0 = -54, GNX = 40, GNY = 14, GNZ = 36, GN = GNX * GNY * GNZ;
@@ -17,9 +17,9 @@ const GDX = [1, -1, 0, 0, 0, 0], GDY = [0, 0, 1, -1, 0, 0], GDZ = [0, 0, 0, 0, 1
 const GSTEP = [1, -1, GNX, -GNX, GNX * GNY, -GNX * GNY];
 // headings: 0 north (-z), 1 east (+x), 2 south (+z), 3 west (-x); yaw = heading * 90°
 const HDIR = [5, 0, 4, 1];
-const TERR_NAME = ['开阔水域', '海带林', '岩石', '沉船残骸'];
-const DIR_NAME = ['向东 →', '向西 ←', '上升 ↑', '下沉 ↓', '向南 ↓', '向北 ↑'];
-const HMODE_NAME = ['安全', '大胆', '不估计'], HMODE_K = [0.5, 2, 0], HMODE_DESC = ['0.5×曼哈顿', '2×曼哈顿', 'h = 0'];
+const TERR_NAME = ['open water', 'kelp forest', 'rock', 'shipwreck'];
+const DIR_NAME = ['east →', 'west ←', 'rising ↑', 'sinking ↓', 'south ↓', 'north ↑'];
+const HMODE_NAME = ['Safe', 'Bold', 'None'], HMODE_K = [0.5, 2, 0], HMODE_DESC = ['0.5 × Manhattan', '2 × Manhattan', 'h = 0 (Dijkstra)'];
 
 const gPass = new Uint8Array(GN), gEdge = new Uint8Array(GN), gTerr = new Uint8Array(GN), gComp = new Uint8Array(GN);
 const gCur = new Int8Array(GN), gSon = new Uint8Array(GN);
@@ -111,11 +111,11 @@ function hpPop() {
 // game state (GM.w: sonar weight, GM.hm: h mode)
 const GM = {
   seed: 1, goal: 0, start: 0, pos: 0, head: 0, fuel: 0, fuelMax: 0, hits: 0, steps: 0, spent: 0, state: 'play', msg: '', msgT: 0, msgBad: 0,
-  w: 3, hm: 0, showSearch: false, showRadar: true, aimDist: 3, aimCell: -1, aimHit: 0, stations: [],
+  w: 3, hm: 0, showSearch: true, showRadar: true, rv: 1, rvDur: 1, rvHide: false, aimDist: 3, aimCell: -1, aimHit: 0, stations: [],
   // last plan
   path: [], pCost: 0, pFuel: 0, pSonar: 0, pExp: 0, planned: false,
 };
-const sG = new Float64Array(GN), sPar = new Int32Array(GN), sStamp = new Uint32Array(GN), sState = new Uint8Array(GN);
+const sG = new Float64Array(GN), sPar = new Int32Array(GN), sStamp = new Uint32Array(GN), sState = new Uint8Array(GN), sOrd = new Int32Array(GN);
 let sGen = 0;
 const hStar = new Float64Array(GN);
 
@@ -135,7 +135,7 @@ function aStar(from) {
   while (hpN) {
     const c = hpPop();
     if (sState[c] === 2) continue; // stale entry
-    sState[c] = 2; exp++;
+    sState[c] = 2; sOrd[c] = exp++;
     if (c === goal) { found = true; break; }
     const gc = sG[c];
     for (let d = 0; d < 6; d++) {
@@ -257,12 +257,16 @@ function restart() {
   trueCosts(); aStar(GM.pos);
   GM.head = 0;
   if (GM.path.length > 1) { const d = dirOf(GM.path[0], GM.path[1]); const h = HDIR.indexOf(d); if (h >= 0) GM.head = h; }
-  say2(`新任务：把货物送到${['沉船旁', '沉船尾部', '鲸尾石像', '石柱窗口', '大石拱'][GOALS.findIndex((p) => nearestWater(...p) === GM.goal)] || '交货点'}。燃料 ${GM.fuelMax}。`, 0);
-  gAnimSnap(); gDirty = 3;
+  say2(`New mission: deliver the cargo to ${goalName()}. Fuel ${GM.fuelMax}.`, 0);
+  gAnimSnap(); gDirty = 3; reveal(1.8, true);
 }
-function replan() { aStar(GM.pos); gDirty |= 1; }
-function setW(w) { w = clamp(w, 0, 8); if (w === GM.w) return; GM.w = w; trueCosts(); replan(); }
-function setHM(m) { GM.hm = (m + 3) % 3; replan(); }
+function replan(dur = 0.45, hide = false) { aStar(GM.pos); gDirty |= 1; reveal(dur, hide); }
+// the search grows out from the submarine over `dur` seconds (expansion order), then the route appears
+function reveal(dur, hide) { GM.rv = 0; GM.rvDur = dur; GM.rvHide = hide; }
+const GOAL_NAMES = ['the shipwreck', "the wreck's stern", 'the whale-tail statue', 'the pillar window', 'the great arch'];
+const goalName = () => GOAL_NAMES[GOALS.findIndex((p) => nearestWater(...p) === GM.goal)] || 'the drop-off';
+function setW(w) { w = clamp(w, 0, 8); if (w === GM.w) return; GM.w = w; trueCosts(); replan(1.6, true); }
+function setHM(m) { GM.hm = (m + 3) % 3; replan(1.6, true); }
 function say2(m, bad) { GM.msg = m; GM.msgT = 0; GM.msgBad = bad; }
 
 // relative advice for the next step of the plan: 'F' forward, 'L' left, 'R' right, 'B' behind, 'U' up, 'D' down, '' none
@@ -281,7 +285,7 @@ const AN = { t: 1, dur: 1, kind: 0, x0: 0, y0: 0, z0: 0, x1: 0, y1: 0, z1: 0, ya
 let gYaw = 0, gX = 0, gY = 0, gZ = 0; // animated submarine pose
 function gAnimSnap() { gX = cwx(GM.pos); gY = cwy(GM.pos); gZ = cwz(GM.pos); gYaw = GM.head * PI / 2; AN.t = AN.dur = 1; AN.kind = 0; actQ.length = 0; }
 function act(a) {
-  if (GM.state !== 'play') { if (a) say2('任务已结束：按 R 重来，或 N 生成新海域。', 1); return; }
+  if (GM.state !== 'play') { if (a) say2('Mission over: press R to restart or N for a new sea.', 1); return; }
   if (actQ.length < 2) actQ.push(a);
 }
 function autoStep() {
@@ -300,11 +304,11 @@ function startAction(a) {
   const b = gCan(GM.pos, d);
   if (b < 0) {
     const n = gNb(GM.pos, d);
-    say2(n < 0 ? '已到作业海域边界，不能再往前。' : `${a === 'U' ? '上方' : a === 'D' ? '下方' : '前方'}是${TERR_NAME[gTerr[n] || 2]}，过不去。`, 1);
+    say2(n < 0 ? 'Edge of the operating area: cannot go further.' : `${a === 'U' ? 'Above' : a === 'D' ? 'Below' : 'Ahead'} is ${TERR_NAME[gTerr[n] || 2]}: blocked.`, 1);
     AN.dur = 0.35; AN.kind = 2; AN.bump = 1; AN.shake = max(AN.shake, 0.8); sfx('bump'); return;
   }
   const f = fuelCost(GM.pos, d, b);
-  if (f > GM.fuel + 1e-9) { say2(`燃料不足：这一步要 ${f}，只剩 ${GM.fuel}。`, 1); AN.dur = 0.2; AN.kind = 0; checkStranded(); return; }
+  if (f > GM.fuel + 1e-9) { say2(`Not enough fuel: this move needs ${f}, only ${fmt(GM.fuel)} left.`, 1); AN.dur = 0.2; AN.kind = 0; checkStranded(); return; }
   const against = gCur[GM.pos] === GOPP[d];
   GM.fuel -= f; GM.spent += stepCost(GM.pos, d, b); GM.steps++; GM.pos = b;
   AN.x1 = cwx(b); AN.y1 = cwy(b); AN.z1 = cwz(b); AN.dur = against ? 0.8 : f < 1 ? 0.45 : 0.6; AN.kind = 3;
@@ -312,12 +316,12 @@ function startAction(a) {
   sfx(against ? 'slog' : 'move');
   if (gSon[b]) {
     GM.hits++; AN.flash = 1; sfx('ping');
-    say2(GM.hits >= 3 ? '被声呐照到第 3 次，暴露了！' : `被声呐照到！（${GM.hits}/3）`, 1);
-  } else if (gTerr[b] === 1) say2('穿过海带林：多耗 1 燃料。', 0);
-  else if (against) say2('逆流前进：这一步耗 2 燃料。', 0);
-  else if (gCur[GM.pos] >= 0 && gCur[GM.pos] === d) say2('顺流：省燃料。', 0);
-  if (GM.pos === GM.goal) { GM.state = 'win'; say2(`货物送达！共 ${GM.steps} 步，花费代价 ${fmt(GM.spent)}。`, 0); sfx('win'); }
-  else if (GM.hits >= 3) { GM.state = 'lose'; GM.why = '被声呐照到 3 次'; sfx('lose'); }
+    say2(GM.hits >= 3 ? 'Caught by sonar a third time: exposed!' : `Caught by sonar! (${GM.hits}/3)`, 1);
+  } else if (gTerr[b] === 1) say2('Through the kelp forest: +1 fuel.', 0);
+  else if (against) say2('Against the current: this move costs 2 fuel.', 0);
+  else if (f < 1) say2('Riding the current: only 0.5 fuel.', 0);
+  if (GM.pos === GM.goal) { GM.state = 'win'; say2(`Cargo delivered! ${GM.steps} moves, total cost ${fmt(GM.spent)}.`, 0); sfx('win'); }
+  else if (GM.hits >= 3) { GM.state = 'lose'; GM.why = 'Caught by sonar 3 times'; sfx('lose'); }
   else checkStranded();
   replan();
 }
@@ -326,7 +330,7 @@ function checkStranded() {
   if (GM.state !== 'play') return;
   let ok = false;
   for (let d = 0; d < 6; d++) { const b = gCan(GM.pos, d); if (b >= 0 && fuelCost(GM.pos, d, b) <= GM.fuel + 1e-9) ok = true; }
-  if (!ok) { GM.state = 'lose'; GM.why = '燃料耗尽'; say2('燃料耗尽，潜艇动不了了。', 1); sfx('lose'); }
+  if (!ok) { GM.state = 'lose'; GM.why = 'Out of fuel'; say2('Out of fuel: the submarine cannot move.', 1); sfx('lose'); }
 }
 const fmt = (v) => (v === Infinity ? '∞' : Math.abs(v - Math.round(v)) < 1e-6 ? String(Math.round(v)) : v.toFixed(1));
 const ease = (t) => t * t * (3 - 2 * t);
@@ -337,10 +341,12 @@ function gUpdate(dt) {
     if (AN.kind === 2) { const s = sin(AN.t * PI) * 0.35; const hd = HDIR[GM.head]; gX = AN.x0 + GDX[hd] * s; gZ = AN.z0 + GDZ[hd] * s; }
   } else if (actQ.length) startAction(actQ.shift());
   AN.shake = max(0, AN.shake - dt * 1.6); AN.flash = max(0, AN.flash - dt * 0.9); GM.msgT += dt;
+  if (GM.rv < 1) { GM.rv = min(1, GM.rv + dt / GM.rvDur); gDirty |= 1; }
 }
 
 // ---------------------------------------------------------------- what the sprite pass draws
-// instances: (x, y, z, size), (r, g, b, kind + fraction); kinds 0 glow, 1 pulsing beacon, 2 sonar shell point, 4 current speck
+// instances: (x, y, z, size), (r, g, b, kind + fraction); kinds 0 glow, 1 pulsing beacon, 2 sonar shell point,
+// 3 holographic cell frame (A* search), 4 current speck
 const GI_CAP = 40000, GI = new Float32Array(GI_CAP * 8), GI_AIM = 96;
 let giN = GI_AIM, gDirty = 3; // bit 0: everything, bit 1: aim cube
 function giPut(x, y, z, s, r, g, b, k) {
@@ -354,8 +360,8 @@ function gBuild() {
   const gl = GM.goal; giPut(cwx(gl), cwy(gl), cwz(gl), 1.6, 0.4, 2.2, 1.6, 1.5);
   for (let i = 1; i < 4; i++) giPut(cwx(gl), cwy(gl) + i * 0.9, cwz(gl), 0.5 - i * 0.08, 0.3, 1.4, 1.1, 1.25);
   // route: gold beacons, bigger at turns, darker further along
-  const P = GM.path;
-  if (GM.state === 'play') for (let i = 1; i < P.length; i++) {
+  const P = GM.path, rvDone = GM.rv >= 1, rvN = rvDone ? Infinity : GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv));
+  if (GM.state === 'play' && (rvDone || !GM.rvHide)) for (let i = 1; i < P.length; i++) {
     const c = P[i], turn = i + 1 < P.length && dirOf(P[i - 1], c) !== dirOf(c, P[i + 1]);
     const f = 0.2 + 1.5 * exp(-(i - 1) / 8);
     giPut(cwx(c), cwy(c), cwz(c), turn ? 0.42 : 0.24, 1.0 * f, 0.66 * f, 0.2 * f, 1 + (i % 16) / 16);
@@ -369,11 +375,17 @@ function gBuild() {
     for (let i = 0; i < FIB.length; i += 3) giPut(x, y, z, s.r * GS, FIB[i], FIB[i + 1], FIB[i + 2], 2 + (s.c % 7) / 7);
   }
   for (let c = 0; c < GN; c++) if (gSon[c]) giPut(cwx(c), cwy(c), cwz(c), 0.09, 0.42, 0.04, 0.02, 0);
-  // A* search: closed cells cyan, still-open cells amber
+  // A* search as holographic cell frames, in expansion order: closed cyan (the newest ones bright, the search's
+  // leading edge), still-open amber once the search is complete
   if (GM.showSearch) for (let c = 0; c < GN; c++) {
     if (sStamp[c] !== sGen || c === GM.pos) continue;
-    if (sState[c] === 2) giPut(cwx(c), cwy(c), cwz(c), 0.16, 0.10, 0.45, 0.55, 0);
-    else if (sState[c] === 1) giPut(cwx(c), cwy(c), cwz(c), 0.13, 0.55, 0.35, 0.06, 0);
+    if (sState[c] === 2) {
+      if (sOrd[c] > rvN) continue;
+      // only the leading edge of a running search gets a frame; what it leaves behind is a faint speck
+      const edge = rvDone ? 0 : max(0, 1 - (rvN - sOrd[c]) / 60);
+      if (edge > 0) giPut(cwx(c), cwy(c), cwz(c), 0.8, 0.25 * edge, 0.75 * edge, 0.8 * edge, 3);
+      giPut(cwx(c), cwy(c), cwz(c), 0.1, 0.05, 0.28, 0.34, 0);
+    } else if (sState[c] === 1 && rvDone) giPut(cwx(c), cwy(c), cwz(c), 0.12, 0.45, 0.28, 0.05, 0);
   }
 }
 // the aimed-at cell's edges as dotted lines (first GI_AIM slots)

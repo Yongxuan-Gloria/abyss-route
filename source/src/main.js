@@ -16,7 +16,7 @@ const say = (m, to, ms) => {
   return new Promise((r) => { a.ready.then(() => setTimeout(r)); setTimeout(r, document.hidden ? 0 : 1e3); });
 };
 const fail = (m) => { throw new Error(m, { cause: 1 }); }; // cause marks a message that is shown as it is
-if (!navigator.gpu) fail('这个游戏需要 WebGPU，请使用最新版 Chrome 或 Edge。');
+if (!navigator.gpu) fail('This game needs WebGPU: please use the latest Chrome or Edge.');
 const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
 if (!adapter) fail('No WebGPU adapter found.');
 $('w').hidden = !!navigator.userAgentData; // only Chromium-based browsers have it
@@ -94,7 +94,7 @@ const shadowPipe = (m, vsE, buffers, o = {}) => device.createRenderPipeline({ la
   primitive: { topology: o.strip ? 'triangle-strip' : 'triangle-list', cullMode: o.cull || 'none' },
   depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 } });
 
-await say('编译着色器…', 0.05, 300);
+await say('Compiling shaders…', 0.05, 300);
 const mSolid = mod(W_SOLID), mLeaf = mod(W_LEAF), mAnim = mod(W_ANIM), mSurf = mod(W_SURF), mSpr = mod(W_SPR);
 const pTerrain = scenePipe(mSolid, 'vs', 'fs', [vbSolid, ibSolid], { cull: 'back' });
 const pSolid = scenePipe(mSolid, 'vs', 'fs', [vbSolid, ibSolid]);
@@ -143,7 +143,7 @@ const SUN = (() => { const v = [0.27, 1, -0.24], l = hypot(...v); return v.map((
 }
 
 // ---------------------------------------------------------------- world generation
-await say('塑造海底地形…', 0.25, 1200);
+await say('Shaping the seabed…', 0.25, 1200);
 // marks a load in progress (quality.js); leaving the page before it ends is not a crash
 keep('abyssalLoad', 1);
 addEventListener('pagehide', () => keep('abyssalLoad', ''));
@@ -193,7 +193,7 @@ let CG = new Int8Array(64 * 65534);
   }
   CG = CG.slice(0, n * 64);
 }
-await say('切出峡谷，建立航行网格…', 0.32, 400);
+await say('Carving canyons, building the navigation grid…', 0.32, 400);
 const T = buildTerrain(D);
 
 // preset viewpoints (position, look-at), keys 1-6; the world generator dresses the scene around them
@@ -269,13 +269,13 @@ function flyAt() {
 for (let t = 0; t <= FLYT; t += 0.1) { F[FLT] = t; flyAt(); flyPts.push([F[CX], F[CY], F[CZ]]); }
 for (const p of POSES) flyPts.push([p[0], -40, p[2]]);
 
-await say('种植海带，布置声呐与洋流…', 0.73, 2500);
+await say('Planting kelp, placing sonar and currents…', 0.73, 2500);
 const Wd = makeWorld(D, T, flyPts, POSES);
 for (const p of POSES) p[1] += Wd.gy(p[0], p[2]);
 markKelp(); newSea(1);
 D = Wd.gy = T.smp = null; // with gy goes the generator's working memory (about 200 MB)
 
-await say('打捞沉船…', 0.94, 1200);
+await say('Sinking the shipwreck…', 0.94, 1200);
 // mesh ids: 0-3 boulders, 4-6 sponges, 7-8 coral, 9 tube sponge, 10 whale fluke, 11 ship, 12 manta, 13 fish,
 // 14-20 rock chunks + pebbles, 21-22 coral LOD, 23-25 far LOD of the large rock chunks
 const meshes = [meshChunk(1, 3), meshChunk(7, 3), meshChunk(13, 3), meshChunk(22, 3),
@@ -300,6 +300,34 @@ const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibB
 const ibGl = buf(Wd.glints, BU.VERTEX), nGl = Wd.glints.length / 8;
 const nFish = Wd.fish.length / 8, nManta = Wd.mantas.length / 8, nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
 const MANTA = meshes[12], FISH = meshes[13];
+// passers-by: now and then a school swims past the visor on a long, nearly straight arc (a 70 m loop placed so it
+// runs a few metres from the camera), then goes on into the fog. Three kinds: a blue school, a few big silver jacks,
+// a quick school of small yellow fish (the species rides in the seed's integer part, read by fsFish).
+// And a manta that circles high above the camera, its loop trailing it.
+const ESC = [[0, 45, 0.3, 2.0, 0], [45, 6, 1.1, 1.25, 1], [51, 50, 0.19, 2.4, 2]], ESCN = 101;
+const escD = new Float32Array(ESCN * 8), escM = new Float32Array([0, 0, 0, 17, 0, 0.055, 3.4, 0.3]), escNext = [4, 16, 29];
+for (let i = 0; i < ESCN; i++) escD[i * 8 + 1] = -1e4;
+const ibEsc = buf(escD, BU.VERTEX), ibEscM = buf(escM, BU.VERTEX);
+let escT = -1, escC = [0, 0, 0];
+function escUpdate() {
+  const t = F[TIME], cam = [F[CX], F[CY], F[CZ]], dt = escT < 0 ? 1e3 : clamp(t - escT, 0, 0.5); escT = t;
+  const k = min(1, dt * 0.35); for (let j = 0; j < 3; j++) escC[j] += (cam[j] - escC[j]) * k;
+  escM[0] = escC[0]; escM[1] = escC[1] + 3.5; escM[2] = escC[2]; Q.writeBuffer(ibEscM, 0, escM);
+  if (menu) { escNext[0] = t + 2; escNext[1] = t + 12; escNext[2] = t + 23; return; } // the first ones come right after the dive
+  let dirty = false;
+  ESC.forEach(([i0, n, size, v, sp], g) => {
+    if (t < escNext[g]) return;
+    escNext[g] = t + 18 + rnd() * 16; dirty = true;
+    // the loop runs through a point 8-14 m ahead of the camera, crossing the view from side to side
+    const fl = hypot(F[FX], F[FZ]) || 1, fx = F[FX] / fl, fz = F[FZ] / fl, ahead = 8 + rnd() * 6, side = (rnd() - 0.5) * 6;
+    const qx = cam[0] + fx * ahead - fz * side, qz = cam[2] + fz * ahead + fx * side;
+    const R = 70, sg = rnd() < 0.5 ? -1 : 1, a0 = atan2(fz, fx / 0.6) + (rnd() - 0.5) * 0.6, ex = R * cos(a0), ez = R * 0.6 * sin(a0);
+    const cx = qx - ex, cy = cam[1] + (rnd() - 0.6) * 2.5, cz = qz - ez;
+    const by = sg * v / R, bw = (a0 - sg * 22 / R - t * by) / 6.3;
+    for (let i = i0; i < i0 + n; i++) escD.set([cx, cy, cz, R, sp + rnd() * 0.999, by, size, bw], i * 8);
+  });
+  if (dirty) Q.writeBuffer(ibEsc, 0, escD);
+}
 // game markers (game.js fills GI) and the specks that show the current
 const ibGame = device.createBuffer({ size: GI_CAP * 32, usage: BU.VERTEX | BU.COPY_DST });
 const NSPECK = 700, ibSpeck = buf((() => { const a = new Float32Array(NSPECK * 8); for (let i = 0; i < NSPECK; i++) a.set([Math.random(), Math.random(), Math.random(), 0.4 + 0.6 * Math.random(), 0, 0, 0, 4], i * 8); return a; })(), BU.VERTEX);
@@ -400,7 +428,7 @@ if (hasTS) {
 // ---------------------------------------------------------------- frame
 let hud = false;
 let kf = 0, kb = 0, kl = 0, kr = 0, ku = 0, kd = 0, ks = 0, mdx = 0, mdy = 0, lkx = 0, lky = 0, l2x = 0, l2y = 0, hN = 0, hMax = 0, hMin = 1e9, hPer = 1e9, hLate = 0, hTot = 0, tId = -1, tN = 0, tx0 = 0, ty0 = 0, tx = 0, ty = 0;
-const TANH = 0.95, NEAR = 0.1, EXPO = 0.62, RAYS = 0.54;
+const TANH = 0.95, NEAR = 0.1, EXPO = 0.8, RAYS = 0.54;
 const submitList = [null];
 const rowOrd = new Uint8Array(CELLS);
 // Draws the cells of a cell-sorted buffer that are in view and within [minD, maxD) (scaled by `det`, but not for the
@@ -453,6 +481,7 @@ function render() {
   m[56] = EXPO * (0.6 + 0.4 * ek); m[57] = RAYS; m[58] = det;
   m[60] = SPK[0]; m[61] = SPK[1]; m[62] = SPK[2]; m[64] = SPK[3]; m[65] = SPK[4]; m[66] = SPK[5];
   { const hp = -0.12, c = cos(hp); m[68] = sin(gYaw) * c; m[69] = sin(hp); m[70] = -cos(gYaw) * c; m[71] = 1; }
+  escUpdate();
   Q.writeBuffer(ubo, 0, UB);
   WT[0] = F[TIME]; Q.writeBuffer(uboW, 0, WT);
 
@@ -483,7 +512,9 @@ function render() {
     if (lod) drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[18 + i], 0, 6, 110);
   }
   r.setPipeline(pManta); r.setVertexBuffer(1, ibManta); r.drawIndexed(MANTA.ib.length, nManta, MANTA.i0, MANTA.v0, 0);
+  r.setPipeline(pManta); r.setVertexBuffer(1, ibEscM); r.drawIndexed(MANTA.ib.length, 1, MANTA.i0, MANTA.v0, 0);
   r.setPipeline(pFish); r.setVertexBuffer(1, ibFish); r.drawIndexed(FISH.ib.length, nFish, FISH.i0, FISH.v0, 0);
+  r.setVertexBuffer(1, ibEsc); r.drawIndexed(FISH.ib.length, ESCN, FISH.i0, FISH.v0, 0);
   // kelp and plants: 9-row blades up close, 5 rows mid-range, a decimated set far away
   r.setPipeline(pLeaf); r.setVertexBuffer(0, ibBig); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 18, 0, 24);
   r.setPipeline(pLeaf5); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 10, 24, 58);
@@ -622,7 +653,9 @@ const key = (e) => {
     case 'BracketLeft': case 'Minus': setW(GM.w - 1); break;
     case 'BracketRight': case 'Equal': setW(GM.w + 1); break;
     case 'KeyC': lookYaw = lookPit = 0; break;
-    case 'KeyM': mute(); break;
+    case 'KeyM': ckMap = !ckMap; break;
+    case 'KeyV': mute(); break;
+    case 'KeyH': case 'Slash': ckHelp = !ckHelp; break;
     case 'KeyP': hud = !hud; hTot = 0; hPer = 1e9; info.textContent = ''; break;
     default: return;
   }
@@ -639,7 +672,7 @@ const ui = (m) => {
   menu = m; body.className = m ? 'm' : 'g';
   if (m) setTimeout(() => menu && bDive.focus(), 100); else document.activeElement.blur();
 };
-const go = () => { sound(); ui(false); bDive.textContent = '继续'; };
+const go = () => { sound(); ui(false); bDive.textContent = 'Continue'; };
 bDive.onclick = go;
 // detail buttons: the current level is lit, the others reload the page with theirs
 $('q').querySelectorAll('button').forEach((b, i) => { if (i === 2 - LV) b.className = 'on'; else b.onclick = () => { keep('abyssal', 2 - i); location.reload(); }; });
@@ -647,7 +680,7 @@ cockpitInput();
 
 // draw the first frame and wait for the GPU to finish it (pipelines get compiled on first use) before the reveal
 subCam(0);
-await say('打开前照灯…', 1, 400);
+await say('Switching on the headlights…', 1, 400);
 render(); await Q.onSubmittedWorkDone();
 setTimeout(keep, 15e3, 'abyssalLoad', ''); // the load counts as survived after 15 s of frames
 ui(true);

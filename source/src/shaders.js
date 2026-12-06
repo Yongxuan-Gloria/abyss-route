@@ -531,6 +531,9 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
   let z = zone(i.wp); let vv = vol(i.wp);
   var alb = mix(vec3f(.50, .68, .80), vec3f(.10, .22, .40), ss(-.05, .2, i.op.y));
   alb = mix(alb, vec3f(.95, .8, .3), step(.86, fract(i.sd * 7.7)) * .6);
+  let sp = floor(i.sd); let bel = ss(-.05, .2, i.op.y);
+  if (sp == 1.) { alb = mix(vec3f(.78, .82, .86), vec3f(.22, .28, .34), bel); }
+  else if (sp == 2.) { alb = mix(vec3f(1., .86, .22), vec3f(.95, .62, .12), bel); }
   let E = sunE(i.wp.y, z) * i.lt;
   var c = alb * (E * (.25 + .75 * sat(dot(n, L))) + amb(i.wp, n, vv.g, z) * 1.3);
   c += E * pow(sat(dot(n, normalize(V + L))), 24.) * 1.6 + vec3f(.3, .6, .7) * pow(1. - sat(dot(n, V)), 3.) * .25 * vv.g;
@@ -829,7 +832,7 @@ struct VO { @builtin(position) cp: vec4f, @location(0) q: vec2f, @location(1) c:
     if (sp > .05) { let u = v / sp; ax = normalize(cross(u, p - g.cam.xyz)); ay = u * (1. + sp * 3.); }
   }
   let d = distance(p, g.cam.xyz);
-  if (kind == 0.) { c *= ss(42., 10., d); } else if (kind < 3.5) { c *= mix(.15, 1., ss(70., 14., d)); }
+  if (kind == 0.) { c *= ss(42., 10., d); } else if (kind == 3.) { c *= ss(4., 12., d) * ss(60., 22., d); } else if (kind < 3.5) { c *= mix(.15, 1., ss(70., 14., d)); }
   let w = p + (ax * q.x + ay * q.y) * s;
   o.cp = g.vp * vec4f(w, 1.); o.q = q; o.c = c; o.k = kind; o.vd = dot(w - g.cam.xyz, g.fwd.xyz);
   return o;
@@ -841,7 +844,10 @@ struct VO { @builtin(position) cp: vec4f, @location(0) q: vec2f, @location(1) c:
   let r2 = dot(i.q, i.q);
   var a = exp(-r2 * 7.) * 1.4 + exp(-r2 * 2.) * .22;
   if (i.k == 4.) { a = (1. - i.q.x * i.q.x) * (1. - i.q.y * i.q.y); a *= a; }
-  a *= 1. - ss(.75, 1., r2);
+  if (i.k == 3.) { // holographic cell: a thin glowing square frame with a faint fill
+    let e = max(abs(i.q.x), abs(i.q.y));
+    a = ss(.86, .94, e) * (1. - ss(.96, 1., e));
+  } else { a *= 1. - ss(.75, 1., r2); }
   return vec4f(i.c * a * vis, 0.);
 }
 `;
