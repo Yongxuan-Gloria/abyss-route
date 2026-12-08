@@ -1,45 +1,110 @@
-# Abyss Route: Submarine Navigation with A* (CS5800 Final Project)
+# Abyss Route: Submarine Navigation with A*
 
-Pilot a submarine through a dark, procedurally generated seabed and deliver cargo to a drop-off point. **A\* search** plans the route in real time, and every part of the algorithm is visible and adjustable from the cockpit: the cost function, the heuristic h, the expanded nodes, and the true lowest cost h\*.
+**CS 5800 Final Project · AI Innovation component · Group 1**
+
+**Team:** Zihao Li, Tavish Hookoom, Debbie Viona, Chengchi Jiang, Yongxuan Li, Ying Lu
+
+Pilot a submarine through a dark, procedurally generated seabed and deliver cargo to a drop-off point. An **A\* route computer** plans the path in real time, and every part of the algorithm is visible and adjustable from the cockpit: the cost function, the heuristic h, the nodes A\* expands, and the true lowest cost h\*.
+
+The game turns the main lesson of A\* into something you can see: **the heuristic decides how much work the search does, and whether the route it finds is the best one.**
+
+![Cockpit view with the golden A* route outside the porthole](/screenshots/screenshot.png)
+<!-- SCREENSHOT 1: the full cockpit, mid-dive, with golden beacons visible outside the porthole -->
+
+---
+
+## What the game demonstrates
+
+| A\* idea | Where you see it in the game |
+|---|---|
+| f(n) = g(n) + h(n) | The crosshair readout shows g, h, f and h\* for any cell |
+| Expanded nodes vs. the open list | **Show search** lights expanded cells cyan and open-list cells amber |
+| Admissible heuristic → optimal route | **Safe** mode: route cost always equals h\* |
+| Overestimating heuristic → suboptimal route | **Bold** mode: fewer nodes, but a more expensive route, flagged on screen |
+| h = 0 is Dijkstra | **None** mode: same optimal route, the most nodes expanded |
+| The cost function shapes the route | The **sonar weight** dial trades fuel against detection risk |
+
+---
+
+## Results: Safe vs. Bold vs. None
+
+Measured on sea #1 with sonar weight w = 3:
+
+| Heuristic | h | Route cost | Nodes expanded | Outcome |
+|---|---|---|---|---|
+| **Safe** | 0.5 × Manhattan | **34** (= h\*) | ~3,300 | Optimal; the autopilot delivers in 35 steps |
+| **Bold** | 2 × Manhattan | 36 | **36** | 2 above optimal; flagged as an overestimate |
+| **None** (Dijkstra) | 0 | **34** | ~5,300 | Optimal, with the most work |
+
+
+**What this shows**
+
+- **Safe and None find the same optimal route,** but Safe expands about 40% fewer nodes. A\* never does more work than Dijkstra.
+- **Bold is fast but wrong.** By overestimating, it expands only 36 nodes but returns a route 2 units more expensive. An overestimate buys speed at the cost of the guarantee.
+- **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. A tighter admissible heuristic would prune more.
+
+**The cost function matters too.** With w = 0, sonar costs nothing, so the route cuts straight through 7 sonar cells and following it fails after 3 detections. Raising w makes A\* steer around the sonar.
+
+
+---
+
+## How we verified it
+
+- **True cost h\*:** one Dijkstra run from the goal over reversed edges gives the exact lowest cost from every cell. The game compares h against h\* at every cell and flags any overestimate in red.
+- **Optimality check:** in Safe and None modes, the route cost equals h\* at the start cell (34 on sea #1).
+- **Admissibility of Safe:** every move costs at least 0.5 fuel and changes the Manhattan distance by at most 1, so 0.5 × Manhattan can never exceed the true cost, and it never drops by more than a step costs. It is both admissible and consistent.
+- **Visible failure in Bold:** closed nodes are never reopened, so Bold's suboptimal routes show up instead of being silently repaired.
+
+
+---
 
 ## Running it
 
-Open [`index.html`](index.html) in **Chrome or Edge**. The game needs WebGPU. There is nothing to install, and it works offline.
+Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**. There is nothing to install, and it works offline.
+
+---
 
 ## How to play
 
-- The world is divided into 3 m cubic cells (40 × 14 × 36). The submarine sits in one cell and faces north, east, south or west.
-- `←` `→` turn 90° and **cost no fuel**. `↑` moves forward one cell, and `E` / `Q` move up / down one cell.
-- Fuel per move: 1 normally, **0.5 with the current, 2 against it**, plus 1 when entering a kelp forest.
-- Each time you enter a cell covered by **sonar**, you are detected once. The mission fails after 3 detections or when you run out of fuel.
-- The **golden beacons** outside the porthole are the route A\* found. They get dimmer further ahead and larger at turns. Press `Space` to take the advised next step.
+- The world is a grid of 3 m cubic cells (40 × 14 × 36). The submarine occupies one cell and faces north, east, south or west.
+- `←` `→` turn 90° and **cost no fuel**. `↑` moves forward one cell; `E` / `Q` move up / down one cell.
+- **Fuel per move:** 1 normally, **0.5 with the current, 2 against it**, plus 1 when entering a kelp forest.
+- **Sonar:** each time you enter a cell covered by sonar, you are detected once. The mission fails after 3 detections or when you run out of fuel.
+- **Golden beacons** outside the porthole mark the route A\* found. They dim further ahead and grow larger at turns. Press `Space` to take the advised next step.
+
+---
 
 ## The search problem
 
 | | |
 |---|---|
-| State | The submarine's cell. Heading is left out because turning is free. |
-| Neighbours | 6-connected: east, west, north, south, up, down. Rock and shipwreck cells are blocked. |
-| Step cost | `fuel(a→b) + w × [b is covered by sonar]`, with the sonar weight w set from 0 to 8 by a dial |
-| h: Safe | `0.5 × Manhattan distance`. Every step costs at least 0.5, so this **never overestimates**: it is admissible and consistent, and A\* returns an optimal route. |
-| h: Bold | `2 × Manhattan distance`. It can overestimate, so A\* expands far fewer nodes but may return a suboptimal route. |
-| h: None | `h = 0`, which turns A\* into Dijkstra and expands the most nodes. |
-| h\* | One Dijkstra run from the goal over reversed edges gives the true lowest cost from every cell. The game compares h against it to flag overestimates. |
+| **State** | The submarine's cell. Heading is left out because turning is free. |
+| **Neighbours** | 6-connected: east, west, north, south, up, down. Rock and shipwreck cells are blocked. |
+| **Step cost** | `fuel(a → b) + w × [b is covered by sonar]`, with sonar weight w set from 0 to 8 by a dial |
+| **h: Safe** | `0.5 × Manhattan distance`. Never overestimates, so A\* returns an optimal route. |
+| **h: Bold** | `2 × Manhattan distance`. Can overestimate, so A\* expands far fewer nodes but may return a suboptimal route. |
+| **h: None** | `h = 0`, which turns A\* into Dijkstra and expands the most nodes. |
+| **h\*** | Exact lowest cost to the goal from every cell, from a reverse Dijkstra run. Used to flag overestimates. |
 
-Implementation details (in [`source/src/game.js`](source/src/game.js)):
+**Implementation details** (in [`source/src/game.js`](source/src/game.js)):
 
-- The open list is a preallocated binary heap with lazy deletion. Closed nodes are never reopened, so the suboptimal routes in Bold mode are visible.
+- The open list is a preallocated binary heap with lazy deletion. Closed nodes are never reopened.
 - Ties on f go to the node with the smaller h, the one closer to the goal.
-- Which cells are open comes from the scene's density field. A cell is open water if its central 2.25 m core is all water. Two neighbouring cells connect only if the face between them is open too.
+- Open cells come from the scene's density field. A cell is open water if its central 2.25 m core is all water, and two neighbouring cells connect only if the face between them is open too.
+
+---
 
 ## The cockpit
 
-- **Green screen ("A\* route computer")**: the route's cost, split into fuel and the number of sonar cells entered; h and the true h\* at the current cell, shown in red with "高估了" (overestimated) when h > h\*; and the number of nodes expanded. The cell under the crosshair shows its terrain, current, sonar coverage, and its g, h, f and h\*.
-- **Compass**: the needle points to the next step (forward, left, right or behind), and the outer ring turns with the heading. The depth gauge and its lamps signal when to go up or down.
+
+- **Green screen ("A\* route computer"):** route cost, split into fuel and sonar cells entered; h and the true h\* at the current cell, shown in red when h > h\*; and the number of nodes expanded. The cell under the crosshair shows its terrain, current, sonar coverage, and its g, h, f and h\*.
+- **Compass:** the needle points to the next step (forward, left, right or behind), and the outer ring turns with the heading. The depth gauge and its lamps signal when to go up or down.
 - **Fuel gauge** and three **sonar warning lamps**.
 - **Sonar radar** (top-down, heading up): rock, kelp, sonar range, current arrows, the route, and the direction of the goal on the current layer.
-- **Top row of switches and dials**: sonar weight w, h mode, show search (cells A\* expanded glow cyan in the water and open-list cells glow amber), radar on/off, take the advised step, restart, and generate a new sea.
-- A sonar sweep is a red shell spreading from each station. When you are detected, the porthole flashes red and beeps. Drifting particles show the current, and the hull shakes when you face into it.
+- **Top switches and dials:** sonar weight w, h mode, show search, radar on/off, take the advised step, restart, and generate a new sea.
+- **Atmosphere:** sonar sweeps spread as red shells from each station. When you are detected, the porthole flashes red and beeps. Drifting particles show the current, and the hull shakes when you face into it.
+
+---
 
 ## Controls
 
@@ -56,17 +121,7 @@ Implementation details (in [`source/src/game.js`](source/src/game.js)):
 | Drag the porthole, mouse wheel, `C` | Look around, set the crosshair distance, re-centre the view |
 | `M` / `P` / `Esc` | Mute / performance stats / menu |
 
-## Comparisons to demonstrate
-
-These results were checked on sea #1 with w = 3:
-
-| Setting | Route cost | Nodes expanded | Notes |
-|---|---|---|---|
-| Safe h | 34 (= h\*) | ~3,300 | Optimal; the autopilot delivers in 35 steps for cost 34 |
-| Bold h | 36 | 36 | 2 above optimal; h is flagged as overestimated |
-| No h (Dijkstra) | 34 | ~5,300 | Optimal, with the most work |
-
-Setting **w = 0** makes the route cut through 7 sonar cells, and following it fails after 3 detections. Raising w makes A\* route around the sonar.
+---
 
 ## Building from source
 
@@ -87,6 +142,11 @@ npm run build:readable   # unminified, easier to debug
 | `main.js` | Renderer, with the navigation grid, marker pass, submarine camera and keyboard controls wired in |
 | `world.js`, `math.js`, `audio.js`, `quality.js` | The original scene's world generation, math helpers, ambient sound and detail levels |
 
-## Credits
+---
 
-The underwater scene comes from [Abyssal Garden](https://github.com/Noniv/abyssal-garden) (MIT License, © 2026 Maksymilian Dendura; see [LICENSE](LICENSE)). This project adds the gameplay, A\* planning, headlight lighting and cockpit interface on top of it.
+## References and credits
+
+- The underwater scene comes from [Abyssal Garden](https://github.com/Noniv/abyssal-garden) (MIT License, © 2026 Maksymilian Dendura; see [LICENSE](LICENSE)). This project adds the gameplay, A\* planning, headlight lighting and cockpit interface on top of it.
+- S. Russell and P. Norvig, *Artificial Intelligence: A Modern Approach*, 3rd ed., Section 3.5.2.
+- A. Patel, "Introduction to the A\* Algorithm," Red Blob Games.
+- AI tools used: Claude, ChatGPT, Claude Code, Codex.
