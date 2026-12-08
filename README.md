@@ -98,6 +98,8 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - Ties on f go to the node with the smaller h, the one closer to the goal.
 - Open cells come from the scene's density field. A cell is open water if its central 2.25 m core is all water, and two neighbouring cells connect only if the face between them is open too.
 
+**Complexity.** The grid has V = 40 × 14 × 36 = 20,160 cells, and each has at most 6 neighbours, so E ≤ 6V. With a binary heap, A\*'s worst case matches Dijkstra's: O((V + E) log V) time and O(V) memory. With a consistent heuristic, A\* never expands more nodes than Dijkstra, and a more accurate heuristic expands fewer: on sea #1, Safe expands about 3,300 cells against Dijkstra's 5,300, out of 20,160. Memory is the main limit, since A\* stores every node it generates.
+
 ---
 
 ## The cockpit
