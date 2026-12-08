@@ -8,8 +8,7 @@ Pilot a submarine through a dark, procedurally generated seabed and deliver carg
 
 The game turns the main lesson of A\* into something you can see: **the heuristic decides how much work the search does, and whether the route it finds is the best one.**
 
-![Cockpit view with the golden A* route outside the porthole](/screenshots/screenshot.png)
-<!-- SCREENSHOT 1: the full cockpit, mid-dive, with golden beacons visible outside the porthole -->
+![Cockpit view with the golden A* route outside the porthole](screenshots/cockpit.png)
 
 ---
 
@@ -36,7 +35,6 @@ Measured on sea #1 with sonar weight w = 3:
 | **Bold** | 2 × Manhattan | 36 | **36** | 2 above optimal; flagged as an overestimate |
 | **None** (Dijkstra) | 0 | **34** | ~5,300 | Optimal, with the most work |
 
-
 **What this shows**
 
 - **Safe and None find the same optimal route,** but Safe expands about 40% fewer nodes. A\* never does more work than Dijkstra.
@@ -44,7 +42,6 @@ Measured on sea #1 with sonar weight w = 3:
 - **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. A tighter admissible heuristic would prune more.
 
 **The cost function matters too.** With w = 0, sonar costs nothing, so the route cuts straight through 7 sonar cells and following it fails after 3 detections. Raising w makes A\* steer around the sonar.
-
 
 ---
 
@@ -54,7 +51,6 @@ Measured on sea #1 with sonar weight w = 3:
 - **Optimality check:** in Safe and None modes, the route cost equals h\* at the start cell (34 on sea #1).
 - **Admissibility of Safe:** every move costs at least 0.5 fuel and changes the Manhattan distance by at most 1, so 0.5 × Manhattan can never exceed the true cost, and it never drops by more than a step costs. It is both admissible and consistent.
 - **Visible failure in Bold:** closed nodes are never reopened, so Bold's suboptimal routes show up instead of being silently repaired.
-
 
 ---
 
@@ -95,7 +91,6 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 ---
 
 ## The cockpit
-
 
 - **Green screen ("A\* route computer"):** route cost, split into fuel and sonar cells entered; h and the true h\* at the current cell, shown in red when h > h\*; and the number of nodes expanded. The cell under the crosshair shows its terrain, current, sonar coverage, and its g, h, f and h\*.
 - **Compass:** the needle points to the next step (forward, left, right or behind), and the outer ring turns with the heading. The depth gauge and its lamps signal when to go up or down.
