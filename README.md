@@ -45,6 +45,16 @@ Measured on sea #1 with sonar weight w = 3:
 
 ---
 
+## Why we built it
+
+We love games and were drawn to the idea of exploring the deep sea. A submarine gave us a natural setting to show something most A\* explanations only state: how the search predicts its way toward a goal, on the go, using an estimate of the distance left.
+
+**What went wrong, and how we fixed it.** Our first version was a working game, but A\* stayed hidden. The AI-generated code used A\* to move the submarine, yet nothing on screen showed the search itself, so the game couldn't teach the algorithm. We redesigned the interface around the search: the cyan expanded cells, the amber open list, the h vs. h\* readout and the switchable heuristic modes. We then refined the AI prompts until each part of A\* was visible and adjustable from the cockpit.
+
+**Takeaway.** The heuristic controls the trade-off: a cautious, admissible estimate guarantees the best route, while a bold one finds a route faster but can miss the best one.
+
+---
+
 ## How we verified it
 
 - **True cost h\*:** one Dijkstra run from the goal over reversed edges gives the exact lowest cost from every cell. The game compares h against h\* at every cell and flags any overestimate in red.
