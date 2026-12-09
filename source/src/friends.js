@@ -11,6 +11,17 @@ const FD_KEEP_ANG = 0.2;    // radians: nothing friendly swims closer than this 
 const FD_KEEP_MARK = 3;     // how many route markers ahead keep a clear line of sight...
 const FD_KEEP_MR = 0.75;    // ...this wide (m, plus the creature's own radius)
 
+const FD_HEAD = 0.9;        // white headlight light on the friendly creatures (main.js's post pass only scales the
+                            // scene by the beam; without this, the blue water light alone washes their colours out)
+const FD_AMB = 0.35;        // and their share of the water's (blue) ambient light
+const FD_LIT = 0.3;         // overall: up close in the beam the post pass's exposure x headlight is ~2x, so their
+                            // light is kept lower than the far scenery's or their colours saturate to white
+
+// WGSL shared by the friendly creatures' shaders: the headlight's white light (lamp at the eye: lit where they face it)
+const FD_WGSL = /*wgsl*/`
+fn hlW(n: vec3f, V: vec3f) -> vec3f { return vec3f(1., .95, .86) * (.25 + .75 * sat(dot(n, V))) * ${FD_HEAD}; }
+`;
+
 // ---------------------------------------------------------------- shared helpers
 // fdKeep(x, y, z, r): the push (into FDK) that moves a creature of radius r at x, y, z out of the middle of the view
 // and off the lines of sight to the next route markers; 0 when it is clear of them.
@@ -195,5 +206,324 @@ const BUDDY = crSpecies('companion', 1, meshFishL, { vs: 'vsFish', fs: 'fsFish',
     BUD.tail = (BUD.tail + dt * FISH_TAIL * (0.45 + min(sp, 5) * 0.32)) % TAU;
     BUD.swing += ((0.16 + min(sp, 5) * 0.035) - BUD.swing) * min(1, dt * 3);
     crPut(BUDDY, 0, P[0], P[1], P[2], BUD_SIZE * 0.6);
+  },
+});
+
+// ================================================================ sea turtles
+// Two or three turtles cruise slow loops through the play area (fitted clear of rock at load, like the fish). Now and
+// then, when the submarine is within 15 m, one comes over and circles it 3-5 m away, below the porthole, for a while,
+// head turned to look at it, then swims back to its loop. Front flippers fly (up, back and down, feathering, the tip
+// lagging); the rear flippers steer.
+// ---------------------------------------------------------------- tuning
+const TURT_N = [3, 3, 2][LV];  // turtles per quality level (High, Medium, Low)
+// their loops: centre x, y, z and radius (m); moved clear of rock at load if they need to be
+const TURT_LOOPS = [[-10, -27, -14, 24], [40, -23, 20, 22], [14, -32, 32, 18]];
+const TURT_SIZE = [0.85, 1.1]; // shell length range (m)
+const TURT_SPEED = 0.55;     // cruising speed (m/s)
+const TURT_CLEAR = 1.1;      // open water kept round the shell centre and the flipper tips (m)
+const TURT_NOTICE = 15;      // metres: closer than this it may come over to the submarine...
+const TURT_CHANCE = 0.35;    // ...with this chance at each look (every TURT_LOOK seconds)...
+const TURT_LOOK = 4;
+const TURT_VISIT = [18, 30]; // ...and then circles it for this long (s)...
+const TURT_COOL = [30, 60];  // ...and afterwards keeps to its loop for at least this long (s)
+const TURT_ORBIT = [4, 0.6, -1.4, 0.7]; // circling: radius 4 ± 0.6 m (3.4-4.6), height (m, below the porthole), speed (m/s)
+const TURT_SPRING = 0.55;    // spring rate towards where it wants to be (1/s): slow and smooth
+const TURT_ACC = 0.9;        // most acceleration (m/s²)
+const TURT_VMAX = 1.5;       // top speed (m/s), swimming back to its loop
+const TURT_STROKE = [0.32, 0.22]; // front flipper strokes per second: at rest, and more per m/s of speed
+
+const TRT = { P: new Float64Array(9), V: new Float64Array(9), H: new Float64Array(9), L: new Float64Array(12), sz: new Float64Array(3),
+  ph: new Float64Array(3), sp: new Float64Array(3), mode: new Uint8Array(3), until: new Float64Array(3), orb: new Float64Array(3),
+  look: new Float64Array(3), bank: new Float64Array(3), head: new Float64Array(3), seed: new Float64Array(3), lookT: 0 };
+CR_INIT.push(() => {
+  rseed(720);
+  for (let i = 0; i < TURT_N; i++) {
+    let [cx, cy, cz, R] = TURT_LOOPS[i];
+    const ph = rnd() * TAU;
+    if (!pathClear(cx, cy, cz, R, 0.8, 1.5, 1, ph, 1, 0.6, TURT_CLEAR, 0, TAU, max(64, ceil(TAU * R / 1.2)))) {
+      const f = fitLoop(cx, cy, cz, R, 0.8, 1.5, 1, ph, 1, 0.6, TURT_CLEAR);
+      CR_FIT.push(['turtle', i, [cx, cy, cz, R], f ? f.map((v) => +v.toFixed(1)) : 'none']);
+      if (f) [cx, cy, cz, R] = f;
+    }
+    TRT.L.set([cx, cy, cz, R], i * 4); TRT.sz[i] = rr(TURT_SIZE[0], TURT_SIZE[1]); TRT.seed[i] = rnd();
+    TRT.sp[i] = TURT_SPEED / R * (i % 2 ? -1 : 1); TRT.orb[i] = ph; TRT.ph[i] = rnd() * TAU; TRT.until[i] = rr(5, 20);
+    pathAt(cx, cy, cz, R, 0.8, 1.5, 1, ph, TRT.orb[i]); TRT.P.set([PT[0], PT[1], PT[2]], i * 3); TRT.H.set([PT[3], PT[4], PT[5]], i * 3);
+  }
+});
+
+// ---------------------------------------------------------------- turtle mesh
+// Shell length 1 (x from -0.52 to 0.47, head forward to 0.81), y up, z to the side. aux: 0.1 carapace, 0.2 plastron,
+// 0.3 skin (neck, head, tail), 0.5 front flippers, 0.7 rear flippers, 0.9 eyes.
+// Levels: [shell segments round, carapace rings, plastron rings, neck/head rings, their sides, front flipper span
+// segments, flipper sides, rear flipper segments, eye rings (0: painted on), tail]
+const TURT_LODS = [
+  [56, 14, 5, 40, 18, 16, 12, 6, 4, 1], // < 4 m: serrated rim, neck skin folds, eyes, tail
+  [32, 8, 3, 18, 12, 10, 8, 4, 2, 1],   // 4-10 m
+  [18, 5, 2, 9, 7, 6, 6, 3, 0, 0],      // 10-25 m
+  [10, 3, 1, 5, 5, 3, 4, 2, 0, 0],      // > 25 m: the silhouette
+];
+// carapace outline: x and z at angle a (0 = forward), radial fraction rho; rear tapered
+const turtPlan = (a, rho) => { const c = cos(a), s = sin(a); return [rho * c * (c > 0 ? 0.47 : 0.52), rho * s * 0.4 * (1 - 0.22 * max(0, -c) * max(0, -c))]; };
+function meshTurtle(lv) {
+  const [NA, NR, NB, NK, KS, FS_, FC, RS, ER, TL] = TURT_LODS[lv], m = new Mesh();
+  // quads oriented to face away from a reference point (each part is convex round its own axis)
+  const qd = (a, b, c, d, rx, ry, rz) => {
+    const P = m.p, ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az, vx = P[c * 3] - ax, vy = P[c * 3 + 1] - ay, vz = P[c * 3 + 2] - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const mx = (ax + P[c * 3]) / 2 - rx, my = (ay + P[c * 3 + 1]) / 2 - ry, mz = (az + P[c * 3 + 2]) / 2 - rz;
+    if (nx * mx + ny * my + nz * mz >= 0) m.quad(a, b, c, d); else m.quad(a, d, c, b);
+  };
+  const td = (a, b, c, rx, ry, rz) => {
+    const P = m.p, ax = P[a * 3], ay = P[a * 3 + 1], az = P[a * 3 + 2];
+    const ux = P[b * 3] - ax, uy = P[b * 3 + 1] - ay, uz = P[b * 3 + 2] - az, vx = P[c * 3] - ax, vy = P[c * 3 + 1] - ay, vz = P[c * 3 + 2] - az;
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx * (ax - rx) + ny * (ay - ry) + nz * (az - rz) >= 0) m.tri(a, b, c); else m.tri(a, c, b);
+  };
+  // shell: carapace from the apex out to the rim (and the overhanging marginal lip), then the plastron back in
+  const rings = [], H = 0.2;
+  for (let j = 0; j <= NR + 1; j++) {
+    const rho = j <= NR ? j / NR : 1.035, r = [];
+    for (let k = 0; k < NA; k++) {
+      const a = k / NA * TAU, c = cos(a);
+      let [x, z] = turtPlan(a, rho);
+      if (j > NR && lv < 2) { const sr = 1 + 0.035 * max(0, -c) * abs(sin(a * 13)); x *= sr; z *= sr; } // serrated rear rim
+      const y = j > NR ? -0.022 : H * pow(max(0, 1 - rho * rho), 0.55) * (1 + 0.12 * c) + 0.012 * (1 - rho);
+      r.push(m.v(x, y, z, 0.1));
+    }
+    rings.push(r);
+  }
+  for (let j = 0; j < rings.length - 1; j++) for (let k = 0; k < NA; k++) { const k2 = (k + 1) % NA; qd(rings[j][k], rings[j + 1][k], rings[j + 1][k2], rings[j][k2], 0, -0.05, 0); }
+  // under the lip: the plastron, from just inside the rim to the centre (flat, slightly domed)
+  const pr = [];
+  for (let j = 0; j <= NB; j++) {
+    const rho = 0.97 * (1 - j / NB) + 0.001, r = [];
+    for (let k = 0; k < NA; k++) { const a = k / NA * TAU, [x, z] = turtPlan(a, rho); r.push(m.v(x, -0.03 - 0.07 * (1 - rho * rho), z, 0.2)); }
+    pr.push(r);
+  }
+  // the seam between the lip and the plastron
+  const lip = rings[rings.length - 1], sb = [];
+  for (let k = 0; k < NA; k++) { const P = m.p, o = lip[k] * 3; sb.push(m.v(P[o], P[o + 1], P[o + 2], 0.2)); }
+  for (let k = 0; k < NA; k++) { const k2 = (k + 1) % NA; qd(sb[k], pr[0][k], pr[0][k2], sb[k2], 0, 0.3, 0); }
+  for (let j = 0; j < NB; j++) for (let k = 0; k < NA; k++) { const k2 = (k + 1) % NA; qd(pr[j][k], pr[j + 1][k], pr[j + 1][k2], pr[j][k2], 0, 0.3, 0); }
+  // neck and head: rings round the x axis. [x, half height, half width, centre y]; the head bulges, the beak tapers
+  const prof = [[0.30, 0.085, 0.1, -0.01], [0.42, 0.08, 0.088, 0.0], [0.56, 0.068, 0.074, 0.02], [0.6, 0.07, 0.078, 0.026], [0.66, 0.078, 0.084, 0.034],
+    [0.72, 0.07, 0.074, 0.034], [0.765, 0.052, 0.052, 0.024], [0.795, 0.03, 0.028, 0.012], [0.81, 0.008, 0.008, 0.006]];
+  const pf = (x) => { let i = 0; while (i < prof.length - 2 && prof[i + 1][0] < x) i++; const a = prof[i], b = prof[i + 1], f = clamp((x - a[0]) / (b[0] - a[0]), 0, 1), e = f * f * (3 - 2 * f); return [mix(a[1], b[1], e), mix(a[2], b[2], e), mix(a[3], b[3], e)]; };
+  const nr = [];
+  for (let j = 0; j <= NK; j++) {
+    const x = 0.3 + 0.51 * pow(j / NK, 0.9), [hh, hw, yc] = pf(x), r = [];
+    // skin folds: rings of loose skin round the neck (close up they are in the geometry)
+    const fold = lv < 1 && x > 0.4 && x < 0.585 ? 1 - 0.09 * (0.5 + 0.5 * cos((x - 0.4) / 0.031 * TAU)) : 1;
+    for (let k = 0; k < KS; k++) {
+      const a = k / KS * TAU, sy = sin(a), cz = cos(a);
+      const jaw = x > 0.7 && sy < 0 ? 1 - 0.25 * ss01((x - 0.7) / 0.1) : 1; // the beak: the lower jaw is slimmer
+      r.push(m.v(x, yc + sy * hh * fold * jaw, cz * hw * fold, 0.3));
+    }
+    nr.push([r, x, yc]);
+  }
+  for (let j = 0; j < NK; j++) for (let k = 0; k < KS; k++) { const k2 = (k + 1) % KS, [r0, x0, y0] = nr[j], [r1] = nr[j + 1]; qd(r0[k], r1[k], r1[k2], r0[k2], x0, y0, 0); }
+  { const [r, x, y] = nr[NK], tip = m.v(0.815, 0.006, 0, 0.3); for (let k = 0; k < KS; k++) td(tip, r[k], r[(k + 1) % KS], x - 0.05, y, 0); }
+  // eyes: small domes on the sides of the head
+  if (ER) for (const sg of [1, -1]) {
+    const cx = 0.705, cy = 0.052, cz = sg * 0.067, rr_ = 0.019, NE = ER * 4, ap = m.v(cx + 0.004, cy, cz + sg * rr_, 0.9); let prev = null;
+    for (let j = 1; j <= ER; j++) {
+      const th = j / ER * PI * 0.55, cur = [];
+      for (let k = 0; k < NE; k++) { const a = k / NE * TAU; cur.push(m.v(cx + cos(a) * sin(th) * rr_, cy + sin(a) * sin(th) * rr_, cz + sg * cos(th) * rr_, 0.9)); }
+      for (let k = 0; k < NE; k++) { const k2 = (k + 1) % NE; if (!prev) td(ap, cur[k], cur[k2], cx, cy, cz - sg * 0.01); else qd(prev[k], cur[k], cur[k2], prev[k2], cx, cy, cz - sg * 0.01); }
+      prev = cur;
+    }
+  }
+  // a flipper: a flattened blade round its centre line C(s), chord half-length cw(s), thickness th(s); thicker at the
+  // leading edge. nS span segments, nC sides
+  const blade = (C, cw, th, nS, nC, aux) => {
+    const R = [];
+    for (let j = 0; j <= nS; j++) {
+      const s = j / nS, c = C(s), c2 = C(min(1, s + 0.01)), c1 = C(max(0, s - 0.01));
+      let dx = c2[0] - c1[0], dz = c2[2] - c1[2]; const dl = hypot(dx, dz) || 1; dx /= dl; dz /= dl;
+      let chx = -dz, chz = dx; if (chx < 0) { chx = -chx; chz = -chz; } // the chord points forward
+      const w = cw(s), h = th(s), r = [];
+      for (let k = 0; k < nC; k++) { const a = k / nC * TAU, ca = cos(a), sa = sin(a); r.push(m.v(c[0] + chx * w * ca, c[1] + sa * h * (ca > 0 ? 1 : 0.55 + 0.45 * (1 + ca)), c[2] + chz * w * ca, aux)); }
+      R.push([r, c]);
+    }
+    for (let j = 0; j < nS; j++) for (let k = 0; k < nC; k++) { const k2 = (k + 1) % nC, [r0, c0] = R[j], [r1] = R[j + 1]; qd(r0[k], r1[k], r1[k2], r0[k2], c0[0], c0[1], c0[2]); }
+    const [r, c] = R[nS], tip = C(1.02), tv = m.v(tip[0], tip[1], tip[2], aux);
+    for (let k = 0; k < nC; k++) td(r[k], r[(k + 1) % nC], tv, c[0], c[1], c[2]);
+  };
+  for (const sg of [1, -1]) {
+    // front flippers: long, swept back, widest a third of the way out, a pointed tip
+    blade((s) => [0.22 - 0.36 * pow(s, 1.35), -0.025 - 0.03 * s, sg * (0.25 + 0.72 * s)], (s) => (0.06 + 0.09 * sin(PI * pow(min(1, s * 1.5), 0.8)) * pow(1 - s, 0.35)) * (1 - 0.85 * pow(s, 4)) + 0.008,
+      (s) => 0.026 * (1 - 0.7 * s) + 0.004, FS_, FC, 0.5);
+    // rear flippers: short, rounded paddles
+    blade((s) => [-0.34 - 0.2 * s, -0.035 - 0.01 * s, sg * (0.17 + 0.17 * s)], (s) => 0.05 + 0.04 * sin(PI * min(1, s * 1.2)) * (1 - 0.6 * s * s), (s) => 0.018 * (1 - 0.5 * s) + 0.004, RS, max(4, FC >> 1), 0.7);
+  }
+  // tail
+  if (TL) blade((s) => [-0.42 - 0.18 * s, -0.03 - 0.025 * s, 0], (s) => 0.03 * (1 - s) + 0.004, (s) => 0.022 * (1 - s) + 0.003, 3, 6, 0.3);
+  return m;
+}
+const ss01 = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
+
+const TURTLE = crSpecies('turtle', 3, meshTurtle, { vs: 'vsTurtle', fs: 'fsTurtle', wgsl: FD_WGSL + /*wgsl*/`
+// turtle: a = position, shell length; b = heading, flipper phase; c = seed, bank, mesh level, head turn; d = dither
+struct TO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
+// rotations about the x, y and z axes
+fn rx3(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+fn ry3(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
+fn rz3(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x * c - v.y * s, v.x * s + v.y * c, v.z); }
+@vertex fn vsTurtle(i: CVI) -> TO {
+  var o: TO;
+  let sz = i.a.w; let ph = i.b.w; let u = i.n.w; let t = g.cam.w; let sd = i.c.x;
+  var p = i.p; var n = i.n.xyz; let sg = select(-1., 1., p.z >= 0.);
+  if (u > .42 && u < .6) {
+    // front flippers fly: the tip runs an ellipse forward, up, back (and down: the power stroke), the blade feathering
+    // as it goes; the stroke runs out along the flipper, so the tip lags and the flipper bends
+    let pv = vec3f(.22, -.025, .25 * sg); let s = sat((abs(p.z) - .25) / .72); let q = ph - s * .8;
+    let lift = .62 * sin(q) * (.35 + .65 * s) + .08; let sweep = .3 * cos(q); let fea = .38 * cos(q) * s;
+    var r = rz3(p - pv, fea); r = ry3(r, sweep * sg); r = rx3(r, -lift * sg); p = pv + r;
+    n = rx3(ry3(rz3(n, fea), sweep * sg), -lift * sg);
+  } else if (u > .62 && u < .8) {
+    // rear flippers: a slow beat in time with the front ones, and steering
+    let pv = vec3f(-.34, -.035, .17 * sg); let s = sat((-p.x - .34) / .2);
+    let lift = (.14 * sin(ph + 1.2) + .05) * s; let st = .25 * sin(t * .35 + sd * 20.) * s;
+    var r = ry3(p - pv, st); r = rx3(r, -lift * sg); p = pv + r; n = rx3(ry3(n, st), -lift * sg);
+  } else if (u > .22 && u < .38 && p.x > .25) {
+    // neck and head: turned to look (c.w), bobbing with each stroke
+    let pv = vec3f(.3, 0., 0.); let w = ss(.3, .6, p.x);
+    let yaw = i.c.w * w; let pit = (.07 * sin(ph - .6) + .03 * sin(t * .3 + sd * 9.)) * w;
+    var r = rz3(p - pv, pit); r = ry3(r, yaw); p = pv + r; n = ry3(rz3(n, pit), yaw);
+  }
+  p.y += .012 * sin(ph * 2. - .5); // the whole body rises a little with each power stroke
+  let T = normalize(i.b.xyz); let Z0 = normalize(cross(T, vec3f(0., 1., 0.))); let U0 = cross(Z0, T);
+  let cb = cos(i.c.y); let sb = sin(i.c.y); let Z = Z0 * cb + U0 * sb; let Up = U0 * cb - Z0 * sb;
+  let w = i.a.xyz + (T * p.x + Up * p.y + Z * p.z) * sz;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = T * n.x + Up * n.y + Z * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = u;
+  return o;
+}
+// the scutes of the carapace: 5 down the middle (vertebral), 4 each side (costal), 24 round the rim (marginal).
+// Returns (distance to the nearest seam, scute id, distance from the scute's centre (0..1))
+fn scute(p: vec3f) -> vec3f {
+  let q = vec2f(p.x / select(.52, .47, p.x > 0.), p.z / .4); let rho = length(q); let az = abs(p.z);
+  if (rho > .87) {
+    let a = atan2(q.y, q.x) / 6.2831853 * 24.; let f = fract(a);
+    return vec3f(min(min(f, 1. - f) * .07, (rho - .87) * .45), 50. + floor(a), abs(f - .5) * 2.);
+  }
+  let vw = .1 + .02 * cos(p.x * 9.); // half-width of the vertebral row, a little waisted
+  if (az < vw) {
+    let b = (p.x + .43) / .17; let f = fract(b);
+    return vec3f(min(min(f, 1. - f) * .17, vw - az), floor(b), abs(f - .5) * 2.);
+  }
+  let b = (p.x + .4 - (az - vw) * .35) / .2; let f = fract(b);
+  return vec3f(min(min(f, 1. - f) * .2, min(az - vw, (.87 - rho) * .45)), 10. + floor(b) + select(0., 5., p.z < 0.), abs(f - .5) * 2.);
+}
+@fragment fn fsTurtle(i: TO) -> @location(0) vec4f {
+  var n = normalize(i.n); let p = i.op; let lv = i.k.z; let sd = i.k.x; let u = i.u;
+  let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp);
+  let z = zone(i.wp); let vv = vol(i.wp);
+  var alb = vec3f(.25, .26, .17); var spec = .25; var gloss = 16.;
+  if (u < .15) {
+    // carapace: tortoiseshell. Dark brown, amber rays from the back corner of each scute, dark seams; each scute a
+    // little domed and close up its growth rings
+    let sc = scute(p); let h = hs(sc.y * 7.13 + sd * 3.1);
+    let c0 = vec2f(p.x + .05, abs(p.z) * .8); let ang = atan2(c0.y, c0.x);
+    let ray = ss(.35, .85, .5 + .5 * sin(ang * 11. + h * 30. + sin(p.x * 23. + h * 9.) * 1.5)) * ss(.0, .4, sc.z + .2);
+    alb = mix(vec3f(.12, .075, .035), vec3f(.48, .3, .09), ray * (.5 + .5 * h));
+    alb = mix(alb, vec3f(.2, .16, .07), .3 * hs(sc.y + 2.));
+    let seam = ss(.0, .009, sc.x);
+    alb *= .35 + .65 * seam;
+    alb *= 1. - .18 * ss(1.4, .4, lv) * ss(.3, .5, abs(fract(sc.x * 95.) - .5)) * ss(.004, .02, sc.x); // growth rings
+    alb = mix(alb, vec3f(.16, .2, .12), .25 * ss(.6, .9, hs(floor(p.x * 30.) + floor(p.z * 30.) * 7.)) * ss(.15, .05, p.y)); // a little algae low on the shell
+    alb *= .8 + .2 * ss(.0, .03, sc.x); // each scute a shallow dome: shaded towards its seams
+    spec = .55 + .4 * seam; gloss = 40.;
+  } else if (u < .25) {
+    // plastron: pale cream plates with darker seams
+    let sx = abs(fract((p.x + .5) / .19) - .5); let sz2 = abs(p.z);
+    alb = vec3f(.62, .55, .34) * (.75 + .25 * ss(.0, .05, min(sx * .19, sz2)));
+  } else if (u > .8) {
+    // eye: dark brown, glassy
+    alb = vec3f(.03, .02, .015); spec = 3.; gloss = 90.;
+  } else {
+    // skin: plates and scales, pale edged; dark grey-olive above, pale yellow below; the neck wrinkled
+    // dark above, pale below: measured from each part's own middle (flipper centre lines, the neck's axis)
+    var mid = select(-.01, .025, p.x > .5);
+    if (u > .42 && u < .6) { mid = -.025 - .03 * sat((abs(p.z) - .25) / .72); } else if (u > .62) { mid = -.035 - .01 * sat((-p.x - .34) / .2); }
+    let top = ss(-.012, .012, p.y - mid);
+    var base = mix(vec3f(.72, .66, .45), vec3f(.2, .21, .13), top);
+    var q = vec2f(p.x, p.z) * select(26., 42., u > .42) + vec2f(p.y * 30., 0.);
+    if (p.x > .58) { q = vec2f(p.x * 30., atan2(p.y - .03, p.z) * 4.); } // the head: big plates
+    let id = floor(q + .5 * floor(q.yx)); let f = abs(fract(q + .5 * floor(q.yx)) - .5);
+    let edge = ss(.38, .5, max(f.x, f.y));
+    base *= .85 + .3 * hs(id.x * 3.7 + id.y * 11.1);
+    alb = mix(base, vec3f(.62, .6, .44), edge * .45 * ss(2.5, 1., lv));
+    if (p.x > .38 && p.x < .6) { alb *= 1. - .35 * ss(.6, 1., cos((p.x - .4) / .031 * 6.2831853)) * ss(2., .5, lv); } // neck folds
+    if (p.x > .72 && abs(p.y - .018 - (p.x - .72) * .2) < .004) { alb *= .3; } // the mouth line
+    if (u > .42 && u < .6) { alb = mix(alb, vec3f(.6, .58, .42), ss(.06, .02, abs(abs(p.z) - .62)) * .2 * top); }
+  }
+  let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .05);
+  let ca = caus(i.wp, dist);
+  let H = normalize(V + L);
+  var c = alb * (E * (.15 + .85 * sat(dot(n, L))) * (.45 + ca) + amb(i.wp, n, vv.g, z) * ${FD_AMB} + side(i.wp, n, 1., z) * .3 + hlW(n, V));
+  c += E * pow(sat(dot(n, H)), gloss) * spec * .6 + vec3f(.25, .5, .6) * pow(1. - sat(dot(n, V)), 3.) * .2 * vv.g;
+  c += alb * vec3f(.5, .7, .8) * pow(sat(dot(n, V)), 30.) * spec * .3; // wet sheen in the headlight
+  c *= ${FD_LIT};
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
+}
+`,
+  put(i, a, o, k) {
+    const p = i * 3;
+    a[o] = TRT.P[p]; a[o + 1] = TRT.P[p + 1]; a[o + 2] = TRT.P[p + 2]; a[o + 3] = TRT.sz[i];
+    a[o + 4] = TRT.H[p]; a[o + 5] = TRT.H[p + 1]; a[o + 6] = TRT.H[p + 2]; a[o + 7] = TRT.ph[i];
+    a[o + 8] = TRT.seed[i]; a[o + 9] = TRT.bank[i]; a[o + 10] = k; a[o + 11] = TRT.head[i];
+  },
+  step(dt, t) {
+    const cx = CRC[0], cy = CRC[1], cz = CRC[2], T = BUD.T;
+    const look = (TRT.lookT += dt) > TURT_LOOK; if (look) TRT.lookT = 0;
+    let visiting = -1; for (let i = 0; i < TURT_N; i++) if (TRT.mode[i]) visiting = i;
+    for (let i = 0; i < TURT_N; i++) {
+      const p = i * 3, l = i * 4, s = TRT.sz[i], P = TRT.P, V = TRT.V;
+      const dc = hypot(P[p] - cx, P[p + 1] - cy, P[p + 2] - cz);
+      // its loop goes on whatever it does
+      TRT.orb[i] += TRT.sp[i] * dt;
+      // come over to the submarine? (one at a time, now and then, only close by and during play)
+      if (!TRT.mode[i] && look && visiting < 0 && !menu && GM.state === 'play' && t > TRT.until[i] && dc < TURT_NOTICE && rnd() < TURT_CHANCE) {
+        TRT.mode[i] = 1; TRT.until[i] = t + rr(TURT_VISIT[0], TURT_VISIT[1]); visiting = i;
+        TRT.look[i] = atan2(P[p + 2] - cz, P[p] - cx); // start circling from where it is
+      } else if (TRT.mode[i] && (t > TRT.until[i] || menu || GM.state !== 'play')) { TRT.mode[i] = 0; TRT.until[i] = t + rr(TURT_COOL[0], TURT_COOL[1]); }
+      if (TRT.mode[i]) {
+        // circling the submarine, below the porthole, its radius breathing between 3.4 and 4.6 m
+        TRT.look[i] += TURT_ORBIT[3] / TURT_ORBIT[0] * dt * (i % 2 ? -1 : 1);
+        const R = TURT_ORBIT[0] + TURT_ORBIT[1] * sin(TRT.look[i] * 2 + i);
+        T[0] = cx + cos(TRT.look[i]) * R; T[1] = cy + TURT_ORBIT[2]; T[2] = cz + sin(TRT.look[i]) * R;
+        fdKeep(T[0], T[1], T[2], s * 0.8); T[0] += FDK[0]; T[1] += FDK[1]; T[2] += FDK[2];
+        fdOut(T, 0, TURT_CLEAR + 0.3);
+      } else {
+        pathAt(TRT.L[l], TRT.L[l + 1], TRT.L[l + 2], TRT.L[l + 3], 0.8, 1.5, 1, 0, TRT.orb[i]);
+        T[0] = PT[0]; T[1] = PT[1]; T[2] = PT[2];
+      }
+      fdSpring(P, V, p, T[0], T[1], T[2], TURT_SPRING, TURT_ACC, dt);
+      { const v = hypot(V[p], V[p + 1], V[p + 2]); if (v > TURT_VMAX) { const f = TURT_VMAX / v; V[p] *= f; V[p + 1] *= f; V[p + 2] *= f; } }
+      // never into rock: the shell centre and both front flipper tips
+      let cm = 1e9, wx = 0, wy = 0, wz = 0; const H = TRT.H, zx = -H[p + 2], zz = H[p], zl = hypot(zx, zz) || 1;
+      for (let b = -1; b <= 1; b++) { const qx = P[p] + zx / zl * s * 0.9 * b, qy = P[p + 1], qz = P[p + 2] + zz / zl * s * 0.9 * b, c = crClear(qx, qy, qz); if (c < cm) { cm = c; wx = qx; wy = qy; wz = qz; } }
+      if (cm < TURT_CLEAR) {
+        crAway(wx, wy, wz); const k = TURT_CLEAR - cm; P[p] += CRG[0] * k; P[p + 1] += CRG[1] * k; P[p + 2] += CRG[2] * k;
+        const vn = V[p] * CRG[0] + V[p + 1] * CRG[1] + V[p + 2] * CRG[2]; if (vn < 0) { V[p] -= CRG[0] * vn; V[p + 1] -= CRG[1] * vn; V[p + 2] -= CRG[2] * vn; }
+      }
+      // and never into the submarine
+      { const dx = P[p] - cx, dy = P[p + 1] - cy, dz = P[p + 2] - cz, d = hypot(dx, dy, dz), need = 2.6; if (d < need && d > 1e-3) { const k = (need - d) / d; P[p] += dx * k; P[p + 1] += dy * k; P[p + 2] += dz * k; } }
+      if (P[p + 1] > -1.5) { P[p + 1] = -1.5; V[p + 1] = min(V[p + 1], 0); }
+      // heading: the way it swims, turning slowly; banking into the turn
+      const sp = hypot(V[p], V[p + 1], V[p + 2]), h0x = H[p], h0z = H[p + 2];
+      if (sp > 0.05) fdTurn(H, p, V[p], V[p + 1], V[p + 2], min(1, dt * 0.9), 0.35);
+      const turn = (h0x * H[p + 2] - h0z * H[p]) / max(dt, 1e-3);
+      TRT.bank[i] += (clamp(-turn * 1.6, -0.4, 0.4) - TRT.bank[i]) * min(1, dt * 1.5);
+      // the head turns to look at the submarine while it visits
+      let hw = 0;
+      if (TRT.mode[i]) { const ax = cx - P[p], az = cz - P[p + 2]; hw = clamp(atan2(H[p] * az - H[p + 2] * ax, H[p] * ax + H[p + 2] * az), -0.6, 0.6); }
+      TRT.head[i] += (hw - TRT.head[i]) * min(1, dt * 1.2);
+      TRT.ph[i] = (TRT.ph[i] + dt * TAU * (TURT_STROKE[0] + TURT_STROKE[1] * sp)) % TAU;
+      crPut(TURTLE, i, P[p], P[p + 1], P[p + 2], s * 1.1);
+    }
   },
 });
