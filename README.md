@@ -69,7 +69,7 @@ We love games and were drawn to the idea of exploring the deep sea. A submarine 
 - **Admissibility of Safe:** every move costs at least 0.5 fuel and changes the Manhattan distance by at most 1, so 0.5 × Manhattan can never exceed the true cost, and it never drops by more than a step costs. It is both admissible and consistent.
 - **Admissibility of Tight:** a move along one axis changes only that axis's distance, by 1, and costs at least the cheapest move in that direction, so the sum over the axes can never exceed the true cost. It is also consistent. After every new sea or change of w, the game checks h ≤ h\* at every cell for Safe and Tight; a failure raises an alarm in the cockpit.
 - **Detections as a constraint:** a headless test compares A\* with a plain Dijkstra over (cell, detections) on 150 random small seas, with w = 0, 1, 3 and 0 to 2 detections already taken. Safe, Tight and None match it every time, Bold is never cheaper, and no route reaches a third detection. The constraint changed the best cost in 28 of them.
-- **Decoration stays out of the search:** the fish, jellyfish, turtles, seahorses, octopuses and the companion fish are not in the navigation grid. They only read the grid to keep clear of rock, so routes, costs and node counts do not depend on them.
+- **Decoration stays out of the search:** the fish, jellyfish, manta rays, turtles, clownfish, seahorses, octopuses and the companion fish are not in the navigation grid. They only read the grid to keep clear of rock, so routes, costs and node counts do not depend on them.
 - **Visible failure in Bold:** closed nodes are never reopened, so Bold's suboptimal routes show up instead of being silently repaired.
 
 ---
