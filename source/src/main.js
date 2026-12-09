@@ -196,6 +196,8 @@ let CG = new Int8Array(64 * 65534);
   }
   CG = CG.slice(0, n * 64);
 }
+// distance to the rock at voxel (x, y, z) of the bricks, in 1/127 m (collide() below, creatures.js crClear)
+const cv = (x, y, z) => { const b = CI[(x >> 2) + CN * ((y >> 2) + NY / 4 * (z >> 2))]; return b > 1 ? CG[b * 64 - 128 + (x & 3) + 4 * (y & 3) + 16 * (z & 3)] : b * 254 - 127; };
 await say('Carving canyons, building the navigation grid…', 0.32, 400);
 const T = buildTerrain(D);
 
@@ -274,6 +276,7 @@ for (const p of POSES) flyPts.push([p[0], -40, p[2]]);
 
 await say('Planting kelp, placing sonar and currents…', 0.73, 2500);
 const Wd = makeWorld(D, T, flyPts, POSES);
+crWorld(Wd); // creatures.js: keeps a coarse copy of the rock volume, places the jellyfish
 for (const p of POSES) p[1] += Wd.gy(p[0], p[2]);
 markKelp(); newSea(1);
 D = Wd.gy = T.smp = null; // with gy goes the generator's working memory (about 200 MB)
@@ -288,6 +291,7 @@ const meshes = [meshChunk(1, 3), meshChunk(7, 3), meshChunk(13, 3), meshChunk(22
   meshCoral(0), meshCoral(1), meshTubes()].map((m) => m.build());
 meshes.push(meshFluke(), meshShip().build(), meshManta().build(), meshFish().build(),
   meshChunk(3).build(), meshChunk(11).build(), meshChunk(29).build(), meshChunk(5, 3).build(), meshChunk(17, 3).build(), meshChunk(41, 3).build(), meshChunk(9, 1).build(), meshCoral(0, 1).build(), meshCoral(1, 1).build(), meshChunk(5, 2, 1).build(), meshChunk(17, 2, 1).build(), meshChunk(41, 2, 1).build());
+meshes.push(...crMeshes()); // creatures.js: every species' mesh levels
 let nV = 0, nI = 0;
 for (const m of meshes) { m.v0 = nV; m.i0 = nI; nV += m.nv; nI += m.ib.length; }
 const allV = new Uint8Array(nV * 16), allI = new Uint32Array(nI);
@@ -301,6 +305,7 @@ const ibChunk = Wd.chunks.map((c) => buf(c.data, BU.VERTEX)), ibProp = Wd.props.
 const ibBig = buf(new Uint8Array(Wd.big.buf), BU.VERTEX), ibBigF = buf(new Uint8Array(Wd.bigF.buf), BU.VERTEX), ibSmall = buf(new Uint8Array(Wd.small.buf), BU.VERTEX);
 const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
 const ibGl = buf(Wd.glints, BU.VERTEX), nGl = Wd.glints.length / 8;
+crGPU(); // creatures.js: instance lists and pipelines
 const nFish = Wd.fish.length / 8, nManta = Wd.mantas.length / 8, nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
 const MANTA = meshes[12], FISH = meshes[13];
 // passers-by: now and then a school swims past the visor on a long, nearly straight arc (a 70 m loop placed so it
@@ -405,6 +410,7 @@ function resize() {
   // down: res -> b0 -> ... -> b5 ; up: b5 -> b4 (additive) ... -> b0
   for (let i = 0; i < NB; i++) { bloomPass.push({ colorAttachments: [colorAtt(vBl[i], true)] }); bloomBG.push(blitBG(i ? vBl[i - 1] : vRes)); }
   for (let i = NB - 1; i > 0; i--) { bloomPass.push({ colorAttachments: [colorAtt(vBl[i - 1], false)] }); bloomBG.push(blitBG(vBl[i])); }
+  crResize(vDp);
   UB[52] = W; UB[53] = H; UB[54] = 1 / W; UB[55] = 1 / H;
 }
 resize();
@@ -485,6 +491,7 @@ function render() {
   m[60] = SPK[0]; m[61] = SPK[1]; m[62] = SPK[2]; m[64] = SPK[3]; m[65] = SPK[4]; m[66] = SPK[5];
   { const hp = -0.12, c = cos(hp); m[68] = sin(gYaw) * c; m[69] = sin(hp); m[70] = -cos(gYaw) * c; m[71] = 1; }
   escUpdate();
+  crFrame(); // creatures.js: behaviour, level of detail
   Q.writeBuffer(ubo, 0, UB);
   WT[0] = F[TIME]; Q.writeBuffer(uboW, 0, WT);
 
@@ -518,6 +525,7 @@ function render() {
   r.setPipeline(pManta); r.setVertexBuffer(1, ibEscM); r.drawIndexed(MANTA.ib.length, 1, MANTA.i0, MANTA.v0, 0);
   r.setPipeline(pFish); r.setVertexBuffer(1, ibFish); r.drawIndexed(FISH.ib.length, nFish, FISH.i0, FISH.v0, 0);
   r.setVertexBuffer(1, ibEsc); r.drawIndexed(FISH.ib.length, ESCN, FISH.i0, FISH.v0, 0);
+  crDraw(r, false); // solid creatures
   // kelp and plants: 9-row blades up close, 5 rows mid-range, a decimated set far away
   r.setPipeline(pLeaf); r.setVertexBuffer(0, ibBig); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 18, 0, 24);
   r.setPipeline(pLeaf5); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 10, 24, 58);
@@ -525,6 +533,7 @@ function render() {
   r.setPipeline(pLeafS); r.setVertexBuffer(0, ibSmall); drawCells(r, Wd.small.start, Wd.small.lo, Wd.small.hi, 1.5, false, 6, 0, 70);
   r.setPipeline(pSurf); r.draw(4);
   r.setPipeline(pBack); r.draw(4);
+  crDraw(r, true); // see-through creatures (jellyfish), far to near
   r.setPipeline(pBub); r.setVertexBuffer(0, ibBubbles); r.draw(4, nBub);
   r.setPipeline(pGl); r.setVertexBuffer(0, ibGl); r.draw(4, nGl);
   r.setPipeline(pSnow); r.setVertexBuffer(0, ibSnowB); r.draw(4, nSnow);
@@ -536,6 +545,7 @@ function render() {
   r = e.beginRenderPass(passGame); r.setPipeline(pGame); r.setBindGroup(0, bgGame);
   r.setVertexBuffer(0, ibGame); r.draw(4, giN);
   r.setVertexBuffer(0, ibSpeck); r.draw(4, NSPECK);
+  crDrawGlow(r); // creature bioluminescence, unaffected by the headlight's darkening
   r.end();
   // light shafts
   r = e.beginRenderPass(passRays); r.setPipeline(pRays); r.setBindGroup(0, bgRays); r.draw(3); r.end();
@@ -556,7 +566,6 @@ function render() {
 // CS[j] = distance to the rock (metres, < 0 in water) at the camera + CE[3j..3j+2]: the camera, then ±0.375 m on
 // each axis for the gradient
 const CE = new Float64Array([0, 0, 0, .375, 0, 0, -.375, 0, 0, 0, .375, 0, 0, -.375, 0, 0, 0, .375, 0, 0, -.375]), CS = new Float64Array(7);
-const cv = (x, y, z) => { const b = CI[(x >> 2) + CN * ((y >> 2) + NY / 4 * (z >> 2))]; return b > 1 ? CG[b * 64 - 128 + (x & 3) + 4 * (y & 3) + 16 * (z & 3)] : b * 254 - 127; };
 function sd(j) {
   const x = (F[CX] + CE[j * 3] - OX) / VS - CO, y = (F[CY] + CE[j * 3 + 1] - OY) / VS, z = (F[CZ] + CE[j * 3 + 2] - OZ) / VS - CO;
   const ix = x | 0, iy = y | 0, iz = z | 0, u = x - ix, v = y - iy, a = cv(ix, iy, iz), b = cv(ix, iy + 1, iz), c = cv(ix, iy, iz + 1), d = cv(ix, iy + 1, iz + 1);

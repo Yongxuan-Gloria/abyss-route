@@ -84,6 +84,19 @@ function buildTerrain(D) {
 // ---------------------------------------------------------------- instance stores
 const KELPCOLS = [];
 const ROCKS = []; // x, y, z, radius of every rock mesh big enough to block a navigation cell (game.js markRocks)
+// Where the jellyfish swarms drift (creatures.js): the places the original scene hung its floating boulder clusters.
+// x, y, z, size (the old boulder count: bigger = more jellyfish), radius. The last 9 are drawn from stream 8 as before.
+const SWARMS = [[-11, -11, -105, 14, 5], [-56, -19, -18, 18, 6], [10, -13, -88, 22, 7], [24, -15, -24, 22, 7], [-18, -12, 4, 14, 6], [30, -14, 30, 16, 6], [36, -12, -70, 22, 8], [-30, -13, -84, 16, 7], [-58, -14, 0, 14, 6], [19, -13, 98, 18, 6], [62, -9, 34, 14, 6]];
+rseed(8);
+for (let i = 0; i < 9; i++) { const a = rnd() * TAU, r = rr(60, 150); SWARMS.push([cos(a) * r, rr(-20, -9), sin(a) * r, 10 + rnd() * 12 | 0, rr(5, 9)]); }
+// Solid meshes that are not part of the density field (the shipwreck, the whale fluke), as capsules in world space:
+// ax, ay, az, bx, by, bz, radius. Creatures keep clear of them (creatures.js crClear); filled in by makeWorld.
+const SETCAPS = [];
+const qv = (q, v) => { // rotate v by the unit quaternion q = [x, y, z, w]
+  const tx = 2 * (q[1] * v[2] - q[2] * v[1]), ty = 2 * (q[2] * v[0] - q[0] * v[2]), tz = 2 * (q[0] * v[1] - q[1] * v[0]);
+  return [v[0] + q[3] * tx + q[1] * tz - q[2] * ty, v[1] + q[3] * ty + q[2] * tx - q[0] * tz, v[2] + q[3] * tz + q[0] * ty - q[1] * tx];
+};
+const setCaps = (pos, q, caps) => { for (const c of caps) { const a = qv(q, [c[0], c[1], c[2]]), b = qv(q, [c[3], c[4], c[5]]); SETCAPS.push(pos[0] + a[0], pos[1] + a[1], pos[2] + a[2], pos[0] + b[0], pos[1] + b[1], pos[2] + b[2], c[6]); } };
 function makeWorld(D, T, flyPts, POSES) {
   const gi = (x, y, z) => x + NX * (y + NY * z);
   const smp = T.smp;
@@ -302,8 +315,15 @@ function makeWorld(D, T, flyPts, POSES) {
   }
   // --- set pieces
   const gy = (x, z) => { const f = floorsAt(x, z); return f.length ? f[f.length - 2] : -45; };
-  solid(10, -5, gy(-5, -4) - 0.6, -4, 1, qMul(qAxis(0, 1, 0, 1.2), qMul(qAxis(0, 0, 1, 0.16), qAxis(1, 0, 0, -0.3))), 2, 0.3, 1, 0);          // whale fluke
-  solid(11, 59.5, -23, 6, 1, qMul(qAxis(0, 1, 0, -PI / 2), qMul(qAxis(0, 0, 1, -0.1), qAxis(1, 0, 0, 0.32))), 3, 0.5, 1, 0); // ship hull
+  const qFluke = qMul(qAxis(0, 1, 0, 1.2), qMul(qAxis(0, 0, 1, 0.16), qAxis(1, 0, 0, -0.3))), pFluke = [-5, gy(-5, -4) - 0.6, -4];
+  const qShip = qMul(qAxis(0, 1, 0, -PI / 2), qMul(qAxis(0, 0, 1, -0.1), qAxis(1, 0, 0, 0.32))), pShip = [59.5, -23, 6];
+  solid(10, ...pFluke, 1, qFluke, 2, 0.3, 1, 0);          // whale fluke
+  solid(11, ...pShip, 1, qShip, 3, 0.5, 1, 0); // ship hull
+  // their collision capsules, in mesh coordinates (meshFluke's SDF chain; meshShip's hull, castle, masts, yards, bowsprit)
+  setCaps(pFluke, qFluke, [[0, -1.6, 3.7, 0, 1.8, 2.35, 1.2], [0, 1.8, 2.35, 0, 4.6, 1, 0.98], [0, 4.6, 1, 0, 6.9, 0.1, 0.76], [0, 6.6, 0.1, 3.9, 8.8, -0.1, 0.98],
+    [3.9, 8.8, -0.1, 7, 11.2, -0.4, 0.9], [7, 11.2, -0.4, 7.9, 14.1, -0.65, 0.38], [0, 6.6, 0.1, -3.3, 9.7, -0.05, 0.96], [-3.3, 9.7, -0.05, -5.6, 12.9, -0.4, 0.88], [-5.6, 12.9, -0.4, -5.9, 15.9, -0.6, 0.38]]);
+  setCaps(pShip, qShip, [[-16, -4.4, 0, 16.5, -4.4, 0, 3.6], [-16.5, -0.4, 0, 15.5, -0.4, 0, 5.3], [-17, 3.6, 0, -9, 3.6, 0, 3.4],
+    [7, 0, 0, 7.8, 15, 0.8, 0.8], [7.5, 9.5, -5.2, 7.5, 9.2, 5.6, 0.45], [7.7, 13.2, -3.2, 7.7, 13.3, 3.6, 0.4], [-3, 0, 0, -5.2, 9.5, 2.6, 0.9], [18.4, 2.6, 0, 25, 5.2, 0.2, 0.5]]);
   // barrel sponges in front of viewpoint 4, small sponges around the fluke base
   rseed(12);
   for (const b of [[7, 3.2, 1.3, 4], [8.4, 4.6, 1.0, 6], [9.6, 2.6, 1.5, 4], [11, 5, 1.1, 5], [8, -3.6, 1.2, 4], [12.5, 2, 1.2, 6], [9, 3.9, 0.8, 4]]) { const p = rel(3, b[0], b[1]), c = POSES[3]; let ux = (c[0] - p[0]) * 0.07, uz = (c[2] - p[1]) * 0.07; const l = hypot(ux, 1, uz); solid(b[3], p[0], gy(p[0], p[1]) - 0.1, p[1], b[2], qFromY(ux / l, 1 / l, uz / l), 4, rnd(), 1, 0); }
