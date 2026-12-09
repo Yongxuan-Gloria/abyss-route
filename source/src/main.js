@@ -16,9 +16,9 @@ const say = (m, to, ms) => {
   return new Promise((r) => { a.ready.then(() => setTimeout(r)); setTimeout(r, document.hidden ? 0 : 1e3); });
 };
 const fail = (m) => { throw new Error(m, { cause: 1 }); }; // cause marks a message that is shown as it is
-if (!navigator.gpu) fail('This game needs WebGPU: please use the latest Chrome or Edge.');
+if (!navigator.gpu) fail('WebGPU is not available in this browser.');
 const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
-if (!adapter) fail('No WebGPU adapter found.');
+if (!adapter) fail('WebGPU is switched off here, or the graphics card is blocklisted: no adapter was found.');
 $('w').hidden = !!navigator.userAgentData; // only Chromium-based browsers have it
 const hasTS = adapter.features.has('timestamp-query');
 const device = await adapter.requestDevice({ requiredFeatures: hasTS ? ['timestamp-query'] : [] });
@@ -595,7 +595,8 @@ function frame(now) {
     dynN = dynT = dynG = dynGN = 0; resize();
   }
   F[TIME] += dt;
-  if (!menu) { gUpdate(dt); rpTick(dt); cmpTick(); } // teach.js: replay, comparison
+  if (!menu) { gUpdate(dt); rpTick(dt); cmpTick(); demoTick(dt); } // teach.js: replay, comparison; demo.js
+  perfTick(dtr); // demo.js: the frame-rate guard
   subCam(dt);
   render();
   gAim(F[CX], F[CY], F[CZ], F[FX], F[FY], F[FZ]);
@@ -610,8 +611,9 @@ function frame(now) {
 // ---------------------------------------------------------------- input
 const key = (e) => {
   const c = e.code;
+  if (DEMO.on) { if (!/Shift|Control|Alt|Meta/.test(c)) { e.preventDefault(); demoStop(); } return; } // demo.js: any key ends it
   if (c === 'Escape') { ui(!menu); return; }
-  if (menu) { if (c === 'Enter' || c === 'Space') { e.preventDefault(); go(); } return; }
+  if (menu) { if (c === 'Enter' || c === 'Space') { e.preventDefault(); go(); } else if (c === 'KeyZ') { go(); demoStart(); } return; }
   if (e.repeat && !/Arrow|Key[WADQE]|Comma|Period/.test(c)) return;
   switch (c) {
     case 'ArrowLeft': case 'KeyA': act('L'); break;
@@ -634,6 +636,7 @@ const key = (e) => {
     case 'KeyL': rpSpeed(); break;
     case 'KeyB': cmpToggle(); break;
     case 'KeyY': HEAT.on = !HEAT.on; break;
+    case 'KeyZ': demoStart(); break;
     case 'BracketLeft': case 'Minus': setW(GM.w - 1); break;
     case 'BracketRight': case 'Equal': setW(GM.w + 1); break;
     case 'KeyC': lookYaw = lookPit = 0; break;
@@ -658,6 +661,9 @@ const ui = (m) => {
 };
 const go = () => { sound(); ui(false); bDive.textContent = 'Continue'; };
 bDive.onclick = go;
+// demo (demo.js): the button starts it, the switch beside it turns the h-mode tour on or off
+$('z').onclick = () => { go(); demoStart(); };
+const bTour = $('v'); bTour.onclick = () => { DEMO.tour = !DEMO.tour; bTour.textContent = `h-mode tour: ${DEMO.tour ? 'on' : 'off'}`; bTour.className = DEMO.tour ? 'on' : ''; };
 // detail buttons: the current level is lit, the others reload the page with theirs
 $('q').querySelectorAll('button').forEach((b, i) => { if (i === 2 - LV) b.className = 'on'; else b.onclick = () => { keep('abyssal', 2 - i); location.reload(); }; });
 cockpitInput();
@@ -667,5 +673,5 @@ subCam(0);
 await say('Switching on the headlights…', 1, 400);
 render(); await Q.onSubmittedWorkDone();
 setTimeout(keep, 15e3, 'abyssalLoad', ''); // the load counts as survived after 15 s of frames
-ui(true);
+if (perfAfterLoad()) { go(); demoStart(); } else ui(true); // demo.js: after an automatic quality drop a demo carries on
 requestAnimationFrame((t) => { F[LAST] = t; requestAnimationFrame(frame); });

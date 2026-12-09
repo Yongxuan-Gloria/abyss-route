@@ -412,7 +412,7 @@ const fmt = (v) => (v === Infinity ? '∞' : Math.abs(v - Math.round(v)) < 1e-6 
 const ease = (t) => t * t * (3 - 2 * t);
 function gUpdate(dt) {
   if (AN.t < 1) {
-    AN.t = min(1, AN.t + dt / AN.dur); const e = ease(AN.t);
+    AN.t = min(1, AN.t + dt / AN.dur); const e = DEMO.on && AN.kind === 3 ? AN.t * DEMO_LINEAR + ease(AN.t) * (1 - DEMO_LINEAR) : ease(AN.t); // demo.js: steadier
     gX = AN.x0 + (AN.x1 - AN.x0) * e; gY = AN.y0 + (AN.y1 - AN.y0) * e; gZ = AN.z0 + (AN.z1 - AN.z0) * e; gYaw = AN.yaw0 + (AN.yaw1 - AN.yaw0) * e;
     if (AN.kind === 2) { const s = sin(AN.t * PI) * 0.35; const hd = HDIR[GM.head]; gX = AN.x0 + GDX[hd] * s; gZ = AN.z0 + GDZ[hd] * s; }
   } else if (actQ.length) startAction(actQ.shift());

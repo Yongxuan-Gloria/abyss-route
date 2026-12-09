@@ -102,6 +102,7 @@ function drawCockpit(dt) {
   if (over && !CMP.on) ckOver(c, hs, hc);
   audAlarm(c);
   if (!play) ckEnd(c);
+  demoDraw(c); perfDraw(c); // demo.js
   if (ckHelp) ckKeys(c);
   c.setTransform(1, 0, 0, 1, 0, 0);
 }
@@ -277,7 +278,7 @@ function ckEnd(c) {
 function ckKeys(c) {
   const rows = [['← →  /  A D', 'turn 90°'], ['↑  /  W', 'forward one cell'], ['E  /  Q', 'rise / dive'], ['Space', "take A*'s next step"], ['1  2  3  4', 'h mode: Safe / Bold / None / Tight'], ['[  ]', 'sonar weight w'],
     ['F', 'replay the search step by step'], ['K', 'replay: play / pause'], [',  .', 'replay: one step back / forward'], ['L', 'replay speed 1× / 4× / 16×'], ['<  >', 'replay: to the start / to the end'],
-    ['B', 'compare the h modes (table + routes)'], ['Y', 'h / h* heat map on the maps'],
+    ['B', 'compare the h modes (table + routes)'], ['Y', 'h / h* heat map on the maps'], ['Z', 'demo: A* autopilot (any key exits)'],
     ['G', 'show the search'], ['M', 'tactical map'], ['T', 'minimap'], ['R  /  N', 'restart / new sea'], ['drag', 'look around'], ['wheel', 'crosshair distance'], ['C', 'look straight ahead'], ['V', 'sound'], ['Esc', 'menu']];
   const w = 520, h = 64 + rows.length * 26, x = VW / 2 - w / 2, y = VH / 2 - h / 2;
   ckRR(c, x, y, w, h, 14); c.fillStyle = 'rgba(2,14,20,.86)'; c.fill(); c.strokeStyle = 'rgba(127,243,255,.5)'; c.lineWidth = 1; c.stroke();
@@ -385,7 +386,8 @@ function cockpitInput() {
   const toBoard = (e) => [e.clientX * ckDpr / ckS, e.clientY * ckDpr / ckS];
   const hit = (x, y) => { for (let i = ckBtns.length - 1; i >= 0; i--) { const b = ckBtns[i]; if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b; } return null; };
   ckCanvas.addEventListener('mousedown', (e) => {
-    sound(); const [x, y] = toBoard(e), b = hit(x, y);
+    sound(); if (DEMO.on) { demoStop(); return; } // a click ends the demo
+    const [x, y] = toBoard(e), b = hit(x, y);
     if (b) { sfx('click'); b.fn(); return; }
     if (!ckMap) { ckDrag = [e.clientX, e.clientY]; ckCanvas.style.cursor = 'grabbing'; }
   });
