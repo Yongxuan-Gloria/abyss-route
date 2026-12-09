@@ -29,7 +29,7 @@ The game turns the main lesson of A\* into something you can see: **the heuristi
 
 ---
 
-## Results: Safe vs. Bold vs. None
+## Results: Safe vs. Tight vs. Bold vs. None
 
 Measured on sea #1 with sonar weight w = 3:
 
@@ -48,7 +48,7 @@ Press `B` in the game to see this table for the current sea and w, with all four
 - **Bold is fast but wrong.** By overestimating, it expands only 159 nodes but returns a route 5.5 units more expensive. An overestimate buys speed at the cost of the guarantee.
 - **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. **Tight** shows what a better admissible estimate buys: each axis is priced at the cheapest move this sea allows in that direction (0.5 only where a current helps), so h is closer to h\* and A\* prunes more.
 
-**The cost function matters too.** With w = 0, sonar costs nothing, so the route cuts straight through 7 sonar cells and following it fails after 3 detections. Raising w makes A\* steer around the sonar.
+**The cost function matters too.** With w = 0, sonar costs nothing, so the cheapest route (34 fuel) cuts straight through 14 sonar cells, and following it fails at the third detection. From w = 1 up, A\* steers around the sonar for 2.5 more fuel (36.5, no sonar cells).
 
 ---
 
@@ -75,7 +75,12 @@ We love games and were drawn to the idea of exploring the deep sea. A submarine 
 
 ## Running it
 
-Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**. There is nothing to install, and it works offline.
+Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**. There is nothing to install, and it works offline. From a terminal, run `open -a "Google Chrome" index.html` in this folder (macOS).
+
+- The menu offers **Dive** (play), **Demo** (the A\* autopilot flies the route sea after sea; *h-mode tour* makes it cycle through Safe, Bold, None and Tight with captions) and a **quality** choice: Low, Medium or High.
+- Loading takes a few seconds while the seabed is generated and the shaders compile.
+- Without WebGPU the page explains how to turn it on instead of showing a blank screen.
+- If the frame rate stays low even at the lowest dynamic resolution, the game reloads one quality level lower and says so.
 
 ---
 
@@ -108,7 +113,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - Ties on f go to the node with the smaller h, the one closer to the goal.
 - Open cells come from the scene's density field. A cell is open water if its central 2.25 m core is all water, and two neighbouring cells connect only if the face between them is open too.
 
-**Complexity.** The grid has V = 40 × 14 × 36 = 20,160 cells, and each has at most 6 neighbours, so E ≤ 6V. With a binary heap, A\*'s worst case matches Dijkstra's: O((V + E) log V) time and O(V) memory. With a consistent heuristic, A\* never expands more nodes than Dijkstra, and a more accurate heuristic expands fewer: on sea #1, Safe expands about 3,300 cells against Dijkstra's 5,300, out of 20,160. Memory is the main limit, since A\* stores every node it generates.
+**Complexity.** The grid has V = 40 × 14 × 36 = 20,160 cells, and each has at most 6 neighbours, so E ≤ 6V. With a binary heap, A\*'s worst case matches Dijkstra's: O((V + E) log V) time and O(V) memory. With a consistent heuristic, A\* never expands more nodes than Dijkstra, and a more accurate heuristic expands fewer: on sea #1, Tight expands 2,676 cells and Safe 3,506, against Dijkstra's 5,196, out of 20,160. Memory is the main limit, since A\* stores every node it generates.
 
 ---
 
@@ -117,9 +122,27 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - **Green screen ("A\* route computer"):** route cost, split into fuel and sonar cells entered; h and the true h\* at the current cell, shown in red when h > h\*; and the number of nodes expanded. The cell under the crosshair shows its terrain, current, sonar coverage, and its g, h, f and h\*.
 - **Compass:** the needle points to the next step (forward, left, right or behind), and the outer ring turns with the heading. The depth gauge and its lamps signal when to go up or down.
 - **Fuel gauge** and three **sonar warning lamps**.
-- **Sonar radar** (top-down, heading up): rock, kelp, sonar range, current arrows, the route, and the direction of the goal on the current layer.
-- **Top switches and dials:** sonar weight w, h mode, show search, radar on/off, take the advised step, restart, and generate a new sea.
+- **Minimap** (`T`, top-down, heading up): rock, kelp, sonar range, current arrows, the route, and the direction of the goal on the current layer.
+- **Tactical map** (`M`): the whole operating area, north up, with the search, the route and, in comparison mode, all four h modes' routes. `Y` overlays the h / h\* heat map.
+- **Top switches and dials:** sonar weight w, h mode, show search, map and minimap, take the advised step, restart, and generate a new sea.
+- **Replay and comparison panels:** `F` replays the search one expansion at a time; `B` shows route cost, nodes expanded and time for every h mode from the current cell.
 - **Atmosphere:** sonar sweeps spread as red shells from each station. When you are detected, the porthole flashes red and beeps. Drifting particles show the current, and the hull shakes when you face into it.
+
+---
+
+## The underwater world
+
+Everything that moves is decoration: no creature is part of the navigation grid, and none changes a route, a cost or a rule. All of them keep clear of rock, the wreck and the whale fluke, and stay out of the way of the crosshair and the route beacons.
+
+- **Jellyfish swarms** drift in mid-water, pulsing and glowing.
+- **Fish schools and manta rays** follow loops fitted clear of the rock, and scatter when the submarine comes close.
+- **Companion fish:** swims beside the porthole and circles it while you wait. Press `J` and it leads the way along the A\* route.
+- **Sea turtles** cruise past and sometimes circle the submarine for a closer look.
+- **Clownfish** live in anemones in the coral gardens. They hide when you approach and peek back out.
+- **Seahorses** grip kelp stems with their tails and turn their heads to watch you.
+- **Octopuses** sit on flat rock, arms writhing, and slowly change colour; they flush darker when you come near.
+
+Each creature has four levels of detail (under 4 m, 4–10 m, 10–25 m, over 25 m) and is culled off screen.
 
 ---
 
@@ -193,7 +216,7 @@ Every tuning value is a commented constant at the top of its file.
 
 ## References and credits
 
-- The underwater scene comes from [Abyssal Garden](https://github.com/Noniv/abyssal-garden) (MIT License, © 2026 Maksymilian Dendura; see [LICENSE](LICENSE)). This project adds the gameplay, A\* planning, headlight lighting and cockpit interface on top of it.
+- The underwater scene comes from [Abyssal Garden](https://github.com/Noniv/abyssal-garden) (MIT License, © 2026 Maksymilian Dendura; see [LICENSE](LICENSE)). This project adds the gameplay, A\* planning and teaching tools, the cockpit interface, the headlight lighting and lighting effects, and the creatures on top of it. The floating boulders of the original scene were removed.
 - S. Russell and P. Norvig, *Artificial Intelligence: A Modern Approach*, 3rd ed., Section 3.5.2.
 - A. Patel, "Introduction to the A\* Algorithm," Red Blob Games.
 - AI tools used: Claude, ChatGPT, Claude Code, Codex.
