@@ -70,8 +70,31 @@ function buildGrid(D) {
     if (dx < hb && dy < 2.5 && dy > -Dp - 1) { gPass[c] = 0; gTerr[c] = 3; }
   }
 }
+// rock meshes from the world generator (ROCKS: x, y, z, radius) are solid like the terrain: a rock blocks a cell when
+// it reaches into the cell's 2.25 m core, and closes a passage when it reaches into the 2.25 m square between two cells
+function markRocks() {
+  const H = 1.125, d2 = (px, py, pz, cx, cy, cz, hx, hy, hz) => {
+    const ex = max(abs(px - cx) - hx, 0), ey = max(abs(py - cy) - hy, 0), ez = max(abs(pz - cz) - hz, 0);
+    return ex * ex + ey * ey + ez * ez;
+  };
+  for (let i = 0; i < ROCKS.length; i += 4) {
+    const x = ROCKS[i], y = ROCKS[i + 1], z = ROCKS[i + 2], r = ROCKS[i + 3], r2 = r * r;
+    const i0 = max(floor((x - r - GX0) / GS) - 1, 0), i1 = min(floor((x + r - GX0) / GS) + 1, GNX - 1);
+    const j0 = max(floor((y - r - GY0) / GS) - 1, 0), j1 = min(floor((y + r - GY0) / GS) + 1, GNY - 1);
+    const k0 = max(floor((z - r - GZ0) / GS) - 1, 0), k1 = min(floor((z + r - GZ0) / GS) + 1, GNZ - 1);
+    for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) for (let ii = i0; ii <= i1; ii++) {
+      const c = gid(ii, j, k); if (!gPass[c]) continue;
+      const cx = cwx(c), cy = cwy(c), cz = cwz(c), h = GS / 2;
+      if (d2(x, y, z, cx, cy, cz, H, H, H) < r2) { gPass[c] = 0; gTerr[c] = 2; gEdge[c] = 0; continue; }
+      if (d2(x, y, z, cx + h, cy, cz, 0, H, H) < r2) gEdge[c] &= ~1;
+      if (d2(x, y, z, cx, cy + h, cz, H, 0, H) < r2) gEdge[c] &= ~2;
+      if (d2(x, y, z, cx, cy, cz + h, H, H, 0) < r2) gEdge[c] &= ~4;
+    }
+  }
+}
 // kelp columns from the world generator (KELPCOLS: x, y, z, height) make their cells kelp
 function markKelp() {
+  markRocks();
   for (let i = 0; i < KELPCOLS.length; i += 4) {
     const x = KELPCOLS[i], y = KELPCOLS[i + 1], z = KELPCOLS[i + 2], h = KELPCOLS[i + 3];
     for (let yy = y + 0.5; yy < y + h; yy += 1) { const c = cellAt(x, yy, z); if (c >= 0 && gPass[c]) gTerr[c] = 1; }

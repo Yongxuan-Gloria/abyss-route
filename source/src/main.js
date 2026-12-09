@@ -167,7 +167,10 @@ let D;
   br.unmap(); br.destroy(); bd.destroy();
   // rock connected to the seabed: each column's unbroken run up from the bottom is, and the rock above a gap
   // (overhangs, specks) is when it touches rock that is. What never connects is a speck of noise floating in
-  // the water (surface nets would make it a small box), so it becomes water
+  // the water (surface nets would make it a small box), so it becomes water.
+  // This is the one rule for both worlds: the rendered terrain (buildTerrain) and the navigation grid (buildGrid) are
+  // both built from this cleaned D, so neither has rock that the other lacks. (The grid only adds a 5 cm margin,
+  // D > -0.05, so a cell that merely touches a rock face counts as blocked.)
   const S = NX * NY, R = new Uint8Array(D.length), O = [1, -1, NX, -NX, S, -S], b = new Uint8Array(NX), L = [];
   for (let i = 0; i < D.length;) { b.fill(1); for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++, i++) if (D[i] <= 0) b[x] = 0; else if (b[x]) R[i] = 1; else L.push(i); }
   for (let k = 1; k; L.reverse()) { k = 0; for (const i of L) if (!R[i] && O.some((o) => R[i + o])) R[i] = k = 1; }
