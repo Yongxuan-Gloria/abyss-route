@@ -906,3 +906,201 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
     }
   },
 });
+
+// ================================================================ octopuses
+// One or two octopuses sit on flat rock, their eight arms spread over it, writhing (each arm curls and uncurls on its
+// own, the tips coiling), the mantle breathing. Their skin changes colour slowly: red-brown, mottled sand, dark
+// purple-red, pale, with dark clouds passing over now and then. When the submarine comes close they flush dark and
+// draw their arms in.
+// ---------------------------------------------------------------- tuning
+const OCTO_N = [2, 2, 1][LV];   // octopuses per quality level (High, Medium, Low)
+const OCTO_SIZE = [0.9, 1.15];  // scale on the model (arms ~0.5 m long: ~1.2 m across)
+const OCTO_FLAT = 0.08;         // the rock under the arms may differ from flat by at most this (m)
+const OCTO_ALARM = [5, 8];      // metres: closer than this it flushes and draws in, farther than this it relaxes
+const OCTO_ARM = 0.5;           // arm length (m, before the scale)
+
+const OCMAX = 2, OC = { P: new Float64Array(OCMAX * 3), N: new Float64Array(OCMAX * 3), yaw: new Float64Array(OCMAX), sz: new Float64Array(OCMAX),
+  seed: new Float64Array(OCMAX), al: new Float64Array(OCMAX), on: new Uint8Array(OCMAX), n: 0 };
+CR_INIT.push(() => {
+  rseed(760);
+  for (let tr = 0; tr < 3000 && OC.n < OCTO_N; tr++) {
+    const x = GX0 + 6 + rnd() * (GNX * GS - 12), z = GZ0 + 6 + rnd() * (GNZ * GS - 12), y = fdFloor(x, GY0 + GNY * GS + 2, z);
+    if (!(y === y) || y < GY0) continue;
+    const s = rr(OCTO_SIZE[0], OCTO_SIZE[1]), r = (OCTO_ARM + 0.1) * s;
+    crAway(x, y + 0.2, z); if (CRG[1] < 0.85) continue;            // flat-topped rock
+    if (crClear(x, y + 0.45, z) < 0.35) continue;                  // room over it
+    let ok = true;
+    for (let k = 0; k < 8 && ok; k++) { const a = k / 8 * TAU, f = fdFloor(x + cos(a) * r, y + 0.6, z + sin(a) * r); ok = f === f && abs(f - y) < OCTO_FLAT; }
+    if (!ok) continue;
+    let far = true; for (let j = 0; j < OC.n; j++) if (hypot(OC.P[j * 3] - x, OC.P[j * 3 + 2] - z) < 25) far = false;
+    if (!far) continue;
+    const k = OC.n++; OC.P.set([x, y - 0.01, z], k * 3); OC.N.set([0, 1, 0], k * 3); OC.yaw[k] = rnd() * TAU; OC.sz[k] = s; OC.seed[k] = rnd();
+  }
+  if (OC.n < OCTO_N) console.log('octopus: found ' + OC.n + ' flat rock tops');
+});
+
+// ---------------------------------------------------------------- octopus mesh
+// Metres, y up from the rock. The head (with the eyes) sits low at the front (+x), the mantle rises behind it. aux:
+// 0.15 mantle, 0.3 head, 0.4 siphon, 0.9 eyes; arms: -(0.1 + 0.1 k) skin of arm k, -(0.15 + 0.1 k) its suckers. An
+// arm vertex is stored in the arm's own space: x = t (0 root .. 1 tip), y, z = its offset from the arm's centre line
+// across the arm (up, side); the vertex shader lays the arm out along its curve.
+// Levels: [body rings, body sides, arm segments, arm sides, suckers per arm (0: painted), sucker sides, papillae]
+const OCTO_LODS = [[16, 24, 32, 10, 24, 6, 1], [10, 14, 18, 7, 12, 4, 1], [6, 9, 10, 5, 0, 0, 0], [4, 6, 5, 4, 0, 0, 0]];
+const octoRad = (t) => 0.026 * pow(1 - t, 0.85) + 0.0035; // arm radius (m)
+function meshOcto(lv) {
+  const [BR, BS, AS, AD, SK, SS_, PAP] = OCTO_LODS[lv], m = new Mesh();
+  // an ellipsoid (centre c, radii r, tilted back by tilt round z), dented by papillae close up
+  const ell = (c, r, tilt, aux, cut) => {
+    const rings = [], ct = cos(tilt), st = sin(tilt);
+    for (let j = 0; j <= BR; j++) { const th = j / BR * PI, row = [];
+      for (let k = 0; k < BS; k++) { const a = k / BS * TAU; let x = sin(th) * cos(a) * r[0], y = cos(th) * r[1], z = sin(th) * sin(a) * r[2];
+        if (PAP && aux < 0.2) { const b = 1 + 0.06 * max(0, sin(x * 90 + 1.3) * sin(y * 80) * sin(z * 85 + 0.7)); x *= b; y *= b; z *= b; }
+        if (cut && y < -r[1] * 0.55) y = -r[1] * 0.55 + (y + r[1] * 0.55) * 0.2; // flattened underneath
+        row.push(m.v(c[0] + x * ct - y * st, c[1] + x * st + y * ct, c[2] + z, aux)); }
+      rings.push(row); }
+    for (let j = 0; j < BR; j++) for (let k = 0; k < BS; k++) { const k2 = (k + 1) % BS; m.quad(rings[j][k], rings[j][k2], rings[j + 1][k2], rings[j + 1][k]); }
+  };
+  ell([-0.07, 0.16, 0], [0.12, 0.085, 0.09], 0.75, 0.15, false); // mantle: up and back
+  ell([0.03, 0.075, 0], [0.075, 0.06, 0.08], 0, 0.3, true);       // head, over the arm roots
+  // eyes: domes high on the sides of the head
+  for (const sg of [1, -1]) { const ER = max(2, BR >> 2), NE = ER * 4, cx = 0.055, cy = 0.11, cz = sg * 0.05, r = 0.022; let pv = null;
+    const ap = m.v(cx + 0.004, cy + 0.004, cz + sg * r, 0.9);
+    for (let j = 1; j <= ER; j++) { const th = j / ER * PI * 0.55, cur = []; for (let k = 0; k < NE; k++) { const a = k / NE * TAU; cur.push(m.v(cx + cos(a) * sin(th) * r, cy + sin(a) * sin(th) * r, cz + sg * cos(th) * r, 0.9)); }
+      for (let k = 0; k < NE; k++) { const k2 = (k + 1) % NE; if (!pv) { if (sg > 0) m.tri(ap, cur[k], cur[k2]); else m.tri(ap, cur[k2], cur[k]); } else if (sg > 0) m.quad(pv[k], cur[k], cur[k2], pv[k2]); else m.quad(pv[k], pv[k2], cur[k2], cur[k]); } pv = cur; } }
+  // siphon: a short tube on the left side
+  if (lv < 2) { const pts = [[-0.01, 0.06, -0.07], [0.0, 0.055, -0.095], [0.008, 0.05, -0.11]]; m.tube(pts, (k) => [0.016, 0.013, 0.012][k], 6, false, () => 0.4); }
+  // arms, in arm space; the cross-section a circle, then the suckers: two staggered rows of cups underneath
+  for (let k = 0; k < 8; k++) {
+    const sk = -(0.1 + 0.1 * k), su = -(0.15 + 0.1 * k), rings = [];
+    for (let j = 0; j <= AS; j++) { const t = j / AS, r = octoRad(t), row = []; for (let q = 0; q < AD; q++) { const a = q / AD * TAU; row.push(m.v(t, cos(a) * r, sin(a) * r, sk)); } rings.push(row); }
+    for (let j = 0; j < AS; j++) for (let q = 0; q < AD; q++) { const q2 = (q + 1) % AD; m.quad(rings[j][q], rings[j + 1][q], rings[j + 1][q2], rings[j][q2]); }
+    const tip = m.v(1.02, 0, 0, sk); for (let q = 0; q < AD; q++) m.tri(rings[AS][q], tip, rings[AS][(q + 1) % AD]);
+    for (let n = 0; n < SK; n++) {
+      const t = 0.04 + 0.9 * pow((n + 0.5) / SK, 1.1), row = n % 2 ? 1 : -1, r = octoRad(t), rs = r * 0.4, h = r * 0.16, be = PI + row * 0.36; // underneath
+      const L = OCTO_ARM, ring = [], cup = [];
+      for (let q = 0; q < SS_; q++) {
+        const a = q / SS_ * TAU, dt = cos(a) * rs / L, db = sin(a) * rs / r, b = be + db;
+        ring.push(m.v(t + dt, cos(b) * r * 0.98, sin(b) * r * 0.98, su));
+        cup.push(m.v(t + dt * 0.85, cos(b) * (r + h), sin(b) * (r + h), su));
+      }
+      const mid = m.v(t, cos(be) * (r + h * 0.4), sin(be) * (r + h * 0.4), su); // the cup's hollow
+      for (let q = 0; q < SS_; q++) { const q2 = (q + 1) % SS_; m.quad(ring[q], ring[q2], cup[q2], cup[q]); m.tri(cup[q], cup[q2], mid); }
+    }
+  }
+  return m;
+}
+const OCTO = crSpecies('octopus', OCMAX, meshOcto, { vs: 'vsOcto', fs: 'fsOcto', wgsl: /*wgsl*/`
+// octopus: a = position, scale; b = up, yaw; c = seed, alarm (0..1), mesh level; d = dither
+struct OO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32, @location(6) ar: vec2f };
+struct AF { p: vec3f, T: vec3f };
+fn octoRad(t: f32) -> f32 { return .026 * pow(1. - t, .85) + .0035; }
+// an arm's curvature round the vertical (turning) and its climb angle, at s along it (0 root .. 1 tip): a slow wave
+// runs out along each arm, and the tip coils and uncoils; alarmed (al), it curls in tighter
+fn octoKH(k: f32, s: f32, tm: f32, sd: f32, al: f32) -> f32 {
+  return (1.5 * sin(4.2 * s - 1.1 * tm + k * 1.7 + sd * 5.) * (.25 + s) + 8. * ss(.7, 1., s) * sin(tm * .4 + k * 2.3 + sd * 3.)) * (1. + .8 * al);
+}
+fn octoPsi(k: f32, s: f32, tm: f32, sd: f32, al: f32) -> f32 {
+  return -.7 * (1. - ss(0., .2, s)) + (1.1 * ss(.65, 1., s) * (.5 + .5 * sin(tm * .55 + k * 1.9 + sd * 4.)) + .2 * sin(3. * s - tm * .8 + k)) * (1. + al);
+}
+// the centre line of arm k at t: integrated from its root under the head, 10 steps
+fn octoArm(k: f32, t: f32, tm: f32, sd: f32, al: f32) -> AF {
+  let th = (k + .5) * .7853982 + .12 * sin(sd * 40. + k * 2.1);
+  var p = vec3f(.03, .05, 0.) + vec3f(cos(th), 0., sin(th)) * .055;
+  let L = ${OCTO_ARM} * (1. + .12 * sin(k * 3.7 + sd * 9.)) * (1. - .3 * al);
+  var ph = th; let ds = t / 10.; var dir = vec3f(cos(th), 0., sin(th));
+  for (var j = 0; j < 10; j++) {
+    let s = (f32(j) + .5) * ds;
+    ph += ds * octoKH(k, s, tm, sd, al);
+    let ps = octoPsi(k, s, tm, sd, al);
+    dir = vec3f(cos(ps) * cos(ph), sin(ps), cos(ps) * sin(ph));
+    p += dir * L * ds;
+  }
+  return AF(p, dir);
+}
+@vertex fn vsOcto(i: CVI) -> OO {
+  var o: OO;
+  let u = i.n.w; let tm = g.cam.w; let sd = i.c.x; let al = i.c.y;
+  var l = i.p; var n = i.n.xyz; var ar = vec2f(-1., 0.);
+  if (u < -.05) {
+    // an arm: laid out along its curve, resting on the rock (never in it)
+    let q = (-u - .1) * 10.; let k = floor(q + .25); let t = i.p.x; let tc = min(t, 1.);
+    let A = octoArm(k, tc, tm, sd, al);
+    let T = normalize(A.T); let S = normalize(cross(T, vec3f(0., 1., 0.)) + vec3f(0., 0., 1e-5)); let U = cross(S, T);
+    var c = A.p + T * max(t - 1., 0.) * ${OCTO_ARM};
+    c.y = max(c.y, octoRad(tc) * .85);
+    l = c + U * i.p.y + S * i.p.z; n = normalize(U * i.p.y + S * i.p.z + T * 1e-4);
+    ar = vec2f(tc, -i.p.y / max(length(i.p.yz), 1e-5));
+  } else if (u < .2) {
+    // the mantle breathes
+    let pc = vec3f(-.07, .16, 0.); l = pc + (l - pc) * (1. + .05 * sin(tm * 1.6 + sd * 7.) * (1. - .5 * al));
+  }
+  let Y = normalize(i.b.xyz); let X0 = normalize(cross(Y, vec3f(0., 0., 1.)) + vec3f(1e-5, 0., 0.)); let Z0 = cross(X0, Y);
+  let cs = cos(i.b.w); let sn = sin(i.b.w); let X = X0 * cs + Z0 * sn; let Z = Z0 * cs - X0 * sn;
+  let w = i.a.xyz + (X * l.x + Y * l.y + Z * l.z) * i.a.w;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = X * n.x + Y * n.y + Z * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = u; o.ar = ar;
+  return o;
+}
+// smooth value noise (trilinear over a hashed lattice)
+fn vn3(p: vec3f) -> f32 {
+  let b = floor(p); let f = p - b; let w = f * f * (3. - 2. * f);
+  let h = b.x + b.y * 57. + b.z * 113.;
+  let a = mix(mix(hs(h), hs(h + 1.), w.x), mix(hs(h + 57.), hs(h + 58.), w.x), w.y);
+  let c = mix(mix(hs(h + 113.), hs(h + 114.), w.x), mix(hs(h + 170.), hs(h + 171.), w.x), w.y);
+  return mix(a, c, w.z);
+}
+@fragment fn fsOcto(i: OO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  let tm = g.cam.w; let sd = i.k.x; let al = i.k.y; let lv = i.k.z; let arm = i.u < -.05;
+  let n0 = normalize(i.n); let n = select(select(-n0, n0, ff), n0, arm);
+  let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp); let z = zone(i.wp);
+  // the skin's look drifts between four: red-brown, mottled sand, dark purple-red, pale (smoothly, by time)
+  let f1 = ss(.2, .8, .5 + .5 * sin(tm * .17 + sd * 20.)); let f2 = ss(.25, .75, .5 + .5 * sin(tm * .11 + sd * 31. + 1.));
+  let base = mix(mix(vec3f(.5, .13, .05), vec3f(.62, .47, .28), f1), mix(vec3f(.32, .05, .1), vec3f(.78, .66, .58), f1), f2);
+  // mottling in the skin's own space (body: its shape; arms: along and round them)
+  var q = i.op * 32.; if (arm) { q = vec3f(i.op.x * 16. + floor((-i.u - .1) * 10. + .25) * 7.3, i.op.y * 40., i.op.z * 40.); }
+  let m1 = vn3(q + sd * 9.); let m2 = vn3(q * 2.7 + 3.1);
+  var alb = base * (.62 + .5 * m1);
+  alb = mix(alb, alb * .35, ss(.62, .78, m2) * (.3 + .7 * f1 * (1. - f2))); // dark spots, strongest in the sand look
+  // now and then a dark cloud passes over the skin
+  let cl = ss(.55, .9, sin(tm * .23 + sd * 9.)); let wv = .5 + .5 * sin(dot(i.wp.xz, vec2f(.8, .6)) * 14. - tm * 2.5);
+  alb *= 1. - .45 * cl * ss(.6, .95, wv);
+  alb = mix(alb, vec3f(.34, .04, .03), al * .75); // alarmed: flushed dark
+  var spec = .35; var trn = 0.;
+  if (arm) {
+    alb = mix(alb, vec3f(.82, .66, .58) * .85, ss(.2, .8, i.ar.y) * .65); // paler underneath
+    let q2 = (-i.u - .1) * 10. + .25;
+    if (fract(q2) > .5) { // a sucker: pale cups with a darker rim and hollow
+      let rr = length(i.op.yz) / octoRad(min(i.op.x, 1.));
+      alb = vec3f(.88, .74, .64) * (.55 + .45 * ss(1.08, 1.2, rr)); spec = .7;
+    } else if (lv > 1.5) { // far away the suckers are painted on
+      alb = mix(alb, vec3f(.9, .76, .66), ss(.7, .9, i.ar.y) * step(.5, fract(i.op.x * 40.)) * .5);
+    }
+  } else if (i.u > .8) {
+    // eye: a golden iris with the octopus's horizontal bar pupil
+    let e = vec2f(i.op.x - .058, i.op.y - .113);
+    alb = mix(vec3f(.75, .58, .22), vec3f(.02), step(abs(e.y), .0045) * step(abs(e.x), .013)) ; spec = 2.;
+  } else { trn = .15; }
+  let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .03); let ca = caus(i.wp, dist);
+  var c = alb * (E * (.2 + .8 * sat(dot(n, L))) * (.45 + ca) + amb(i.wp, n, .6, z) * ${FR_AMB} + hlW(n, V));
+  c += alb * trn * hlW(-n, V) * .3;
+  c += (E + vec3f(.35)) * pow(sat(dot(n, normalize(V + L))), 30.) * spec * .35; // wet skin
+  c *= ${FR_LIT};
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
+}
+`,
+  put(k, a, o, lv) {
+    a[o] = OC.P[k * 3]; a[o + 1] = OC.P[k * 3 + 1]; a[o + 2] = OC.P[k * 3 + 2]; a[o + 3] = OC.sz[k];
+    a[o + 4] = OC.N[k * 3]; a[o + 5] = OC.N[k * 3 + 1]; a[o + 6] = OC.N[k * 3 + 2]; a[o + 7] = OC.yaw[k];
+    a[o + 8] = OC.seed[k]; a[o + 9] = OC.al[k]; a[o + 10] = lv; a[o + 11] = 0;
+  },
+  step(dt) {
+    const cx = CRC[0], cy = CRC[1], cz = CRC[2];
+    for (let k = 0; k < OC.n; k++) {
+      const d = hypot(OC.P[k * 3] - cx, OC.P[k * 3 + 1] - cy, OC.P[k * 3 + 2] - cz);
+      OC.on[k] = d < OCTO_ALARM[0] ? 1 : d > OCTO_ALARM[1] ? 0 : OC.on[k];
+      OC.al[k] += (OC.on[k] - OC.al[k]) * min(1, dt * (OC.on[k] ? 1.2 : 0.3)); // flushes quickly, relaxes slowly
+      crPut(OCTO, k, OC.P[k * 3], OC.P[k * 3 + 1] + 0.1 * OC.sz[k], OC.P[k * 3 + 2], 0.75 * OC.sz[k]);
+    }
+  },
+});
