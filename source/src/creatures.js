@@ -94,7 +94,9 @@ function crWorld(Wd) {
   crGrp = new Float64Array(crGrp);
   jellyPlace();
   fishInit(Wd);
+  for (const f of CR_INIT) f(Wd);
 }
+const CR_INIT = []; // load-time set-up of other files' creatures (friends.js), run after the fish
 
 // ---------------------------------------------------------------- species, level of detail, drawing
 const CR_ALL = [];
@@ -140,16 +142,19 @@ let ibCr, crGlowBGL, crGlowPL, crGlowBG;
 function crGPU() {
   ibCr = { arrayStride: 64, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4'), A(4, 32, 'float32x4'), A(5, 48, 'float32x4')] };
   for (const sp of CR_ALL) for (const L of sp.L) L.buf = device.createBuffer({ size: L.a.byteLength, usage: BU.VERTEX | BU.COPY_DST });
-  const mS = mod(W_CRE), mG = mod(W_CREG);
+  const mS = mod(W_CRE), mG = mod(W_CREG), mods = new Map();
+  // a species with its own WGSL (sp.wgsl, sp.wgslG: friends.js) gets its own modules; the rest share W_CRE / W_CREG
+  const own = (src) => mods.get(src) || (mods.set(src, mod(src)), mods.get(src));
   // see-through bodies: premultiplied "over" for the colour; the alpha channel (main.js: creature mask) is kept
   const OVER = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
   crGlowBGL = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: SS.FRAGMENT, texture: { sampleType: 'depth', multisampled: AA > 1 } }] });
   crGlowPL = device.createPipelineLayout({ bindGroupLayouts: [crGlowBGL] });
   for (const sp of CR_ALL) {
-    sp.pipe = scenePipe(mS, sp.vs, sp.fs, [vbSolid, ibCr], sp.clear ? { blend: OVER } : {});
+    const ms = sp.wgsl ? own(S_B + S_CRI + S_FISHV + sp.wgsl) : mS, mg = sp.wgslG ? own(S_CREG + sp.wgslG) : mG;
+    sp.pipe = scenePipe(ms, sp.vs, sp.fs, [vbSolid, ibCr], sp.clear ? { blend: OVER } : {});
     // glow: added to the marker layer, which main.js adds after the headlight darkens the scene, so it shows in the dark
-    if (sp.fsGlow) sp.glow = device.createRenderPipeline({ layout: crGlowPL, vertex: { module: mG, entryPoint: sp.vs, buffers: [vbSolid, ibCr] },
-      fragment: { module: mG, entryPoint: sp.fsGlow, targets: [{ format: HDR, blend: ADD }] }, primitive: { topology: 'triangle-list' } });
+    if (sp.fsGlow) sp.glow = device.createRenderPipeline({ layout: crGlowPL, vertex: { module: mg, entryPoint: sp.vsGlow || sp.vs, buffers: [vbSolid, ibCr] },
+      fragment: { module: mg, entryPoint: sp.fsGlow, targets: [{ format: HDR, blend: ADD }] }, primitive: { topology: 'triangle-list' } });
   }
 }
 function crResize(vDp) { crGlowBG = device.createBindGroup({ layout: crGlowBGL, entries: [{ binding: 0, resource: { buffer: ubo } }, { binding: 1, resource: vDp }] }); }
@@ -728,7 +733,29 @@ fn jGon(op: vec3f, d: f32) -> f32 {
   return ss(.07, .025, abs(length(op.xz - gc) - .14)) * ss(.75, .4, d);
 }
 `;
-const W_CRE = S_B + S_CRI + S_JELLY + /*wgsl*/`
+// fish vertex shader: shared by the fish, the companion and the clownfish (friends.js), and their glow passes
+const S_FISHV = /*wgsl*/`
+// fish: a = position, length scale; b = heading, tail-beat phase; c = seed (species in the integer part), fright,
+// mesh level, tail swing; d = dither range
+struct FO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
+@vertex fn vsFish(i: CVI) -> FO {
+  var o: FO;
+  let T = normalize(i.b.xyz); let S = normalize(cross(vec3f(0., 1., 0.), T)); let Up = cross(T, S);
+  let sz = i.a.w; var l = i.p * sz; var n = i.n.xyz;
+  // the tail beat: a wave running back along the body, swinging wider towards the tail (rate and width from the CPU)
+  let q = i.b.w + i.p.x * 1.5; let a = i.c.w * (.25 * sz - l.x);
+  l.z += sin(q) * a;
+  let sl = cos(q) * 1.5 / sz * a - sin(q) * i.c.w; // slope of that swing along the body, to bend the normals with it
+  n = vec3f(n.x - sl * n.z, n.y, n.z);
+  // pectoral fins scull gently, and fold in against the body when the fish bolts
+  if (i.n.w < -.2) { let f = sat((.31 - i.p.x) / .15); l.y += sin(g.cam.w * 5. + i.c.x * 20.) * .02 * f * sz; l.z = mix(l.z, l.z * .55, i.c.y * f); }
+  let w = i.a.xyz + T * l.x + Up * l.y + S * l.z;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = T * n.x + Up * n.y + S * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = i.n.w;
+  return o;
+}
+`;
+const W_CRE = S_B + S_CRI + S_JELLY + S_FISHV + /*wgsl*/`
 // the body: clear gel, bright where seen edge-on (fresnel), tinted by the water's light, glowing when lit from behind
 @fragment fn fsJelly(i: JO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
   let n0 = normalize(i.n); let n = select(-n0, n0, ff);
@@ -754,25 +781,6 @@ const W_CRE = S_B + S_CRI + S_JELLY + /*wgsl*/`
   let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
   return vec4f(min(c * al, vec3f(20.)), al);
 }
-// fish: a = position, length scale; b = heading, tail-beat phase; c = seed (species in the integer part), fright,
-// mesh level, tail swing; d = dither range
-struct FO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
-  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
-@vertex fn vsFish(i: CVI) -> FO {
-  var o: FO;
-  let T = normalize(i.b.xyz); let S = normalize(cross(vec3f(0., 1., 0.), T)); let Up = cross(T, S);
-  let sz = i.a.w; var l = i.p * sz; var n = i.n.xyz;
-  // the tail beat: a wave running back along the body, swinging wider towards the tail (rate and width from the CPU)
-  let q = i.b.w + i.p.x * 1.5; let a = i.c.w * (.25 * sz - l.x);
-  l.z += sin(q) * a;
-  let sl = cos(q) * 1.5 / sz * a - sin(q) * i.c.w; // slope of that swing along the body, to bend the normals with it
-  n = vec3f(n.x - sl * n.z, n.y, n.z);
-  // pectoral fins scull gently, and fold in against the body when the fish bolts
-  if (i.n.w < -.2) { let f = sat((.31 - i.p.x) / .15); l.y += sin(g.cam.w * 5. + i.c.x * 20.) * .02 * f * sz; l.z = mix(l.z, l.z * .55, i.c.y * f); }
-  let w = i.a.xyz + T * l.x + Up * l.y + S * l.z;
-  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = T * n.x + Up * n.y + S * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = i.n.w;
-  return o;
-}
 @fragment fn fsFish(i: FO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
   let n0 = normalize(i.n); let n = select(-n0, n0, ff);
   let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp);
@@ -781,6 +789,7 @@ struct FO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
   var back = vec3f(.018, .065, .17); var belly = vec3f(.44, .53, .6); var finc = vec3f(.22, .36, .55);
   if (sp == 1.) { back = vec3f(.12, .17, .22); belly = vec3f(.80, .83, .86); finc = vec3f(.4, .45, .5); }
   else if (sp == 2.) { back = vec3f(.92, .55, .10); belly = vec3f(1., .88, .30); finc = vec3f(1., .75, .2); }
+  else if (sp == 3.) { back = vec3f(.025, .15, .22); belly = vec3f(.70, .82, .88); finc = vec3f(.30, .72, .85); } // the companion (friends.js)
   let up = ss(-.06, .06, p.y);
   var alb = mix(belly, back, up);
   var spec = .6; var trn = 0.; var body = 0.;
@@ -875,10 +884,14 @@ struct MO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
   return fin(fog(c, i.wp, z));
 }
 `;
-const W_CREG = S_G + /*wgsl*/`
+// the glow pass header: the uniforms, and the scene's depth (to hide glow behind solid things)
+const S_CREG = S_G + /*wgsl*/`
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var tDp: texture_depth${AA > 1 ? '_multisampled' : ''}_2d;
-` + S_CRI + S_JELLY + /*wgsl*/`
+// 0 hidden behind the scene .. 1 in front (vd: view depth of this fragment)
+fn crVis(cp: vec4f, vd: f32) -> f32 { return ss(-.1, .25, g.fwd.w / max(textureLoad(tDp, vec2i(cp.xy), 0), 1e-6) - vd); }
+` + S_CRI;
+const W_CREG = S_CREG + S_JELLY + /*wgsl*/`
 // bioluminescence, added after the headlight darkens the scene: the rim, the canals, the gonads, close up a few
 // drifting lights inside the bell, and beads of light pulsing down the tentacles. Brighter on each contraction.
 @fragment fn fsJellyG(i: JO) -> @location(0) vec4f {

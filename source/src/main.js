@@ -636,6 +636,7 @@ const key = (e) => {
     case 'KeyL': rpSpeed(); break;
     case 'KeyB': cmpToggle(); break;
     case 'KeyY': HEAT.on = !HEAT.on; break;
+    case 'KeyJ': budToggle(); break;
     case 'KeyZ': demoStart(); break;
     case 'BracketLeft': case 'Minus': setW(GM.w - 1); break;
     case 'BracketRight': case 'Equal': setW(GM.w + 1); break;
