@@ -386,7 +386,7 @@ function makeWorld(D, T, flyPts, POSES) {
   rseed(14);
   const SCH = [[-2, -36, -10, 15, 520, 0.3, 1, 0.945], [8, -30, -70, 22, 420, 0.32, -1], [48, -30, 14, 18, 360, 0.3, 1], [-58, -30, -8, 11, 420, 0.28, -1, 0.3], [8, -36, 84, 16, 320, 0.28, 1],
     [-90, -28, -70, 25, 300, 0.3, 1], [95, -30, 70, 25, 300, 0.3, -1], [0, -22, 20, 30, 380, 0.34, -1], [-30, -30, -100, 18, 300, 0.3, 1], [16, -36, 30, 12, 300, 0.3, 1], [-48, -34, -58, 12, 300, 0.3, -1], [-45, -35, 38, 14, 320, 0.3, 1]];
-  for (const s of SCH) { const ss = s[7] === undefined ? rnd() : s[7]; for (let i = 0; i < s[4]; i++) fish.push(s[0], s[1], s[2], s[3], rnd(), s[6] * 1.9 / s[3], s[5], ss); }
+  SCH.forEach((s, g) => { const ss = s[7] === undefined ? rnd() : s[7]; for (let i = 0; i < s[4]; i++) fish.push(s[0], s[1], s[2], s[3], rnd(), s[6] * 1.9 / s[3], s[5], ss, g); }); // + school index (creatures.js)
   const mantas = [];
   for (const m of [[1, -28, 3.5, 14, 3.012, 0.085, 3.6, 0.1], [49, -31, 24.5, 5, 0.029, -0.08, 3.7, 0.4], [0, -14, -80, 34, 0.3, 0.06, 5.2, 0.7], [-50, -18, 20, 26, 5, -0.075, 3.8, 0.55], [10, -16, 86, 26, 2.2, 0.07, 4.4, 0.85], [20, -11, -20, 46, 4.2, -0.045, 5.6, 0.25]]) mantas.push(...m);
 
@@ -562,29 +562,5 @@ function meshManta() {
     m.tube([[sx * 0.12, -0.02, 0.48], [sx * 0.135, -0.05, 0.6], [sx * 0.115, -0.09, 0.69], [sx * 0.085, -0.125, 0.74]], (k) => 0.045 * (1 - k / 4.4), 6, true);
     for (let k = n1; k < m.aux.length; k++) m.aux[k] = sx * 0.1;
   }
-  return m;
-}
-function meshFish() {
-  // a smooth, laterally flattened body (shared vertices, so it shades round), a forked tail, dorsal and pectoral fins
-  const m = new Mesh(), N = 14, SIDES = 12, x0 = 0.5, x1 = -0.33, rings = [];
-  const prof = (u) => { const b = pow(sin(PI * min(1, pow(u, 0.62))), 0.75); return [0.168 * b + 0.026 * u * u, 0.064 * b + 0.009 * u * u]; };
-  const nose = m.v(x0 + 0.012, -0.012, 0);
-  for (let i = 1; i <= N; i++) {
-    const u = i / N, x = x0 + (x1 - x0) * u, [h, w] = prof(u), r = [];
-    for (let k = 0; k < SIDES; k++) { const a = k / SIDES * TAU, sy = sin(a), cy = cos(a); r.push(m.v(x, sy * h * (sy > 0 ? 1 : 0.88) - 0.012 * (1 - u), cy * w)); }
-    rings.push(r);
-  }
-  for (let k = 0; k < SIDES; k++) m.tri(nose, rings[0][k], rings[0][(k + 1) % SIDES]);
-  for (let i = 0; i < N - 1; i++) for (let k = 0; k < SIDES; k++) { const k2 = (k + 1) % SIDES; m.quad(rings[i][k], rings[i + 1][k], rings[i + 1][k2], rings[i][k2]); }
-  // forked tail: two curved lobes from the narrow stalk
-  const tb = m.v(x1 + 0.01, 0, 0), lobe = (sg) => {
-    const P = [[x1 + 0.01, sg * 0.03], [x1 - 0.07, sg * 0.1], [x1 - 0.17, sg * 0.19], [x1 - 0.24, sg * 0.23], [x1 - 0.2, sg * 0.13], [x1 - 0.15, sg * 0.04]];
-    const v = P.map(([x, y]) => m.v(x, y, 0)); for (let k = 1; k < v.length - 1; k++) m.tri(tb, v[k], v[k + 1]); m.tri(tb, v[0], v[1]);
-  };
-  lobe(1); lobe(-1);
-  // dorsal fin, a small anal fin, pectoral fins
-  { const a = m.v(0.16, 0.155, 0), b = m.v(-0.02, 0.25, 0), c = m.v(-0.12, 0.12, 0); m.tri(a, b, c); }
-  { const a = m.v(-0.08, -0.12, 0), b = m.v(-0.17, -0.17, 0), c = m.v(-0.2, -0.07, 0); m.tri(a, b, c); }
-  for (const sg of [1, -1]) { const a = m.v(0.28, -0.04, sg * 0.05), b = m.v(0.16, -0.09, sg * 0.15), c = m.v(0.18, -0.02, sg * 0.06); m.tri(a, b, c); }
   return m;
 }

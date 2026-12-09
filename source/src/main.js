@@ -80,7 +80,6 @@ const A = (shaderLocation, offset, format) => ({ shaderLocation, offset, format 
 const vbSolid = { arrayStride: 16, attributes: [A(0, 0, 'float32x3'), A(1, 12, 'snorm8x4')] };
 const ibSolid = { arrayStride: 48, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4'), A(4, 32, 'float32x4')] };
 const ibLeaf = { arrayStride: 36, stepMode: 'instance', attributes: [A(0, 0, 'float32x4'), A(1, 16, 'float32x4'), A(2, 32, 'unorm8x4')] };
-const ibAnim = { arrayStride: 32, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4')] };
 const ibBub = { arrayStride: 32, stepMode: 'instance', attributes: [A(0, 0, 'float32x4'), A(1, 16, 'float32x4')] };
 const ibSnow = { arrayStride: 16, stepMode: 'instance', attributes: [A(0, 0, 'float32x4')] };
 
@@ -95,15 +94,13 @@ const shadowPipe = (m, vsE, buffers, o = {}) => device.createRenderPipeline({ la
   depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 } });
 
 await say('Compiling shaders…', 0.05, 300);
-const mSolid = mod(W_SOLID), mLeaf = mod(W_LEAF), mAnim = mod(W_ANIM), mSurf = mod(W_SURF), mSpr = mod(W_SPR);
+const mSolid = mod(W_SOLID), mLeaf = mod(W_LEAF), mSurf = mod(W_SURF), mSpr = mod(W_SPR);
 const pTerrain = scenePipe(mSolid, 'vs', 'fs', [vbSolid, ibSolid], { cull: 'back' });
 const pSolid = scenePipe(mSolid, 'vs', 'fs', [vbSolid, ibSolid]);
 const pLeaf = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 9 } });
 const pLeaf5 = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 5 } });
 const pLeafS = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 3, FAR: 70 } });
 const pLeafF = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 3 } });
-const pFish = scenePipe(mAnim, 'vsFish', 'fsFish', [vbSolid, ibAnim]);
-const pManta = scenePipe(mAnim, 'vsManta', 'fsManta', [vbSolid, ibAnim]);
 const pSurf = scenePipe(mSurf, 'vs', 'fs', [], { strip: true }), pBack = scenePipe(mSurf, 'vsB', 'fsB', [], { strip: true });
 const pBub = scenePipe(mSpr, 'vsBub', 'fsBub', [ibBub], { strip: true, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } });
 const ADD = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
@@ -289,7 +286,7 @@ const meshes = [meshChunk(1, 3), meshChunk(7, 3), meshChunk(13, 3), meshChunk(22
   meshLathe([[0, 0, 0.5], [0.2, 0, 0.6], [0.26, 0.5, 0.85], [0.4, 1.25, 1], [0.4, 1.42, 1], [0.33, 1.48, 0.9], [0.26, 1.38, 0.4], [0.18, 0.8, 0.12], [0, 0.5, 0.05]], 16, 0.35, 8),
   meshLathe([[0, 0, 0.5], [0.5, 0, 0.7], [0.72, 0.18, 1], [0.74, 0.38, 1], [0.62, 0.5, 0.9], [0.48, 0.42, 0.45], [0.4, 0.2, 0.15], [0, 0.14, 0.06]], 18, 0.25, 10),
   meshCoral(0), meshCoral(1), meshTubes()].map((m) => m.build());
-meshes.push(meshFluke(), meshShip().build(), meshManta().build(), meshFish().build(),
+meshes.push(meshFluke(), meshShip().build(), new Mesh().build(), new Mesh().build(), /* 12, 13: mantas and fish moved to creatures.js */
   meshChunk(3).build(), meshChunk(11).build(), meshChunk(29).build(), meshChunk(5, 3).build(), meshChunk(17, 3).build(), meshChunk(41, 3).build(), meshChunk(9, 1).build(), meshCoral(0, 1).build(), meshCoral(1, 1).build(), meshChunk(5, 2, 1).build(), meshChunk(17, 2, 1).build(), meshChunk(41, 2, 1).build());
 meshes.push(...crMeshes()); // creatures.js: every species' mesh levels
 let nV = 0, nI = 0;
@@ -303,39 +300,10 @@ const solidData = new Float32Array((nSolid + 1) * 12); solidData.set(Wd.solids.d
 const ibSolids = buf(solidData, BU.VERTEX);
 const ibChunk = Wd.chunks.map((c) => buf(c.data, BU.VERTEX)), ibProp = Wd.props.map((c) => buf(c.data, BU.VERTEX));
 const ibBig = buf(new Uint8Array(Wd.big.buf), BU.VERTEX), ibBigF = buf(new Uint8Array(Wd.bigF.buf), BU.VERTEX), ibSmall = buf(new Uint8Array(Wd.small.buf), BU.VERTEX);
-const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
+const ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
 const ibGl = buf(Wd.glints, BU.VERTEX), nGl = Wd.glints.length / 8;
 crGPU(); // creatures.js: instance lists and pipelines
-const nFish = Wd.fish.length / 8, nManta = Wd.mantas.length / 8, nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
-const MANTA = meshes[12], FISH = meshes[13];
-// passers-by: now and then a school swims past the visor on a long, nearly straight arc (a 70 m loop placed so it
-// runs a few metres from the camera), then goes on into the fog. Three kinds: a blue school, a few big silver jacks,
-// a quick school of small yellow fish (the species rides in the seed's integer part, read by fsFish).
-// And a manta that circles high above the camera, its loop trailing it.
-const ESC = [[0, 45, 0.3, 2.0, 0], [45, 6, 1.1, 1.25, 1], [51, 50, 0.19, 2.4, 2]], ESCN = 101;
-const escD = new Float32Array(ESCN * 8), escM = new Float32Array([0, 0, 0, 17, 0, 0.055, 3.4, 0.3]), escNext = [4, 16, 29];
-for (let i = 0; i < ESCN; i++) escD[i * 8 + 1] = -1e4;
-const ibEsc = buf(escD, BU.VERTEX), ibEscM = buf(escM, BU.VERTEX);
-let escT = -1, escC = [0, 0, 0];
-function escUpdate() {
-  const t = F[TIME], cam = [F[CX], F[CY], F[CZ]], dt = escT < 0 ? 1e3 : clamp(t - escT, 0, 0.5); escT = t;
-  const k = min(1, dt * 0.35); for (let j = 0; j < 3; j++) escC[j] += (cam[j] - escC[j]) * k;
-  escM[0] = escC[0]; escM[1] = escC[1] + 3.5; escM[2] = escC[2]; Q.writeBuffer(ibEscM, 0, escM);
-  if (menu) { escNext[0] = t + 2; escNext[1] = t + 12; escNext[2] = t + 23; return; } // the first ones come right after the dive
-  let dirty = false;
-  ESC.forEach(([i0, n, size, v, sp], g) => {
-    if (t < escNext[g]) return;
-    escNext[g] = t + 18 + rnd() * 16; dirty = true;
-    // the loop runs through a point 8-14 m ahead of the camera, crossing the view from side to side
-    const fl = hypot(F[FX], F[FZ]) || 1, fx = F[FX] / fl, fz = F[FZ] / fl, ahead = 8 + rnd() * 6, side = (rnd() - 0.5) * 6;
-    const qx = cam[0] + fx * ahead - fz * side, qz = cam[2] + fz * ahead + fx * side;
-    const R = 70, sg = rnd() < 0.5 ? -1 : 1, a0 = atan2(fz, fx / 0.6) + (rnd() - 0.5) * 0.6, ex = R * cos(a0), ez = R * 0.6 * sin(a0);
-    const cx = qx - ex, cy = cam[1] + (rnd() - 0.6) * 2.5, cz = qz - ez;
-    const by = sg * v / R, bw = (a0 - sg * 22 / R - t * by) / 6.3;
-    for (let i = i0; i < i0 + n; i++) escD.set([cx, cy, cz, R, sp + rnd() * 0.999, by, size, bw], i * 8);
-  });
-  if (dirty) Q.writeBuffer(ibEsc, 0, escD);
-}
+const nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
 // game markers (game.js fills GI) and the specks that show the current
 const ibGame = device.createBuffer({ size: GI_CAP * 32, usage: BU.VERTEX | BU.COPY_DST });
 const NSPECK = 700, ibSpeck = buf((() => { const a = new Float32Array(NSPECK * 8); for (let i = 0; i < NSPECK; i++) a.set([Math.random(), Math.random(), Math.random(), 0.4 + 0.6 * Math.random(), 0, 0, 0, 4], i * 8); return a; })(), BU.VERTEX);
@@ -490,7 +458,6 @@ function render() {
   m[56] = EXPO * (0.6 + 0.4 * ek); m[57] = RAYS; m[58] = det;
   m[60] = SPK[0]; m[61] = SPK[1]; m[62] = SPK[2]; m[64] = SPK[3]; m[65] = SPK[4]; m[66] = SPK[5];
   { const hp = -0.12, c = cos(hp); m[68] = sin(gYaw) * c; m[69] = sin(hp); m[70] = -cos(gYaw) * c; m[71] = 1; }
-  escUpdate();
   crFrame(); // creatures.js: behaviour, level of detail
   Q.writeBuffer(ubo, 0, UB);
   WT[0] = F[TIME]; Q.writeBuffer(uboW, 0, WT);
@@ -521,11 +488,7 @@ function render() {
     drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[4 + i], 0, 0, lod ? 6 : 110);
     if (lod) drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[18 + i], 0, 6, 110);
   }
-  r.setPipeline(pManta); r.setVertexBuffer(1, ibManta); r.drawIndexed(MANTA.ib.length, nManta, MANTA.i0, MANTA.v0, 0);
-  r.setPipeline(pManta); r.setVertexBuffer(1, ibEscM); r.drawIndexed(MANTA.ib.length, 1, MANTA.i0, MANTA.v0, 0);
-  r.setPipeline(pFish); r.setVertexBuffer(1, ibFish); r.drawIndexed(FISH.ib.length, nFish, FISH.i0, FISH.v0, 0);
-  r.setVertexBuffer(1, ibEsc); r.drawIndexed(FISH.ib.length, ESCN, FISH.i0, FISH.v0, 0);
-  crDraw(r, false); // solid creatures
+  crDraw(r, false); // solid creatures: fish schools, mantas (creatures.js)
   // kelp and plants: 9-row blades up close, 5 rows mid-range, a decimated set far away
   r.setPipeline(pLeaf); r.setVertexBuffer(0, ibBig); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 18, 0, 24);
   r.setPipeline(pLeaf5); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 10, 24, 58);

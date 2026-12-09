@@ -11,6 +11,8 @@
 // Instances are 4 x vec4 (64 bytes): a = position, size; b = orientation; c, d = per-species values, with d.xy the
 // level's dither range (below).
 
+const { ceil, sign } = Math;
+
 // ---------------------------------------------------------------- tuning: level of detail
 // Mesh level 0 (finest) is used up to CR_LOD[0] metres, level 1 to CR_LOD[1], level 2 to CR_LOD[2], level 3 beyond.
 // Around each threshold, over CR_BAND of its distance, both levels are drawn and split the pixels between them with
@@ -91,6 +93,7 @@ function crWorld(Wd) {
   }
   crGrp = new Float64Array(crGrp);
   jellyPlace();
+  fishInit(Wd);
 }
 
 // ---------------------------------------------------------------- species, level of detail, drawing
@@ -115,8 +118,9 @@ function crSee(dx, dy, dz, r) {
 // Puts instance i of a species into the level lists its distance calls for. sp.put(i, array, offset, level) writes
 // the first 14 floats; the dither range goes into the last two.
 function crPut(sp, i, x, y, z, r) {
-  const dx = x - CRC[0], dy = y - CRC[1], dz = z - CRC[2], d = sqrt(dx * dx + dy * dy + dz * dz);
-  if (d > CR_FAR + r || !crSee(dx, dy, dz, r)) return;
+  const dx = x - CRC[0], dy = y - CRC[1], dz = z - CRC[2], d = sqrt(dx * dx + dy * dy + dz * dz), far = sp.far || CR_FAR;
+  if (d > far + r || !crSee(dx, dy, dz, r)) return;
+  if (sp.levels === 1) { crEmit(sp, i, 0, 0, 1 - sstep(far * 0.8, far, d)); return; } // one mesh level, faded out far away
   let k = 0; while (k < 3 && d >= CR_LOD[k] * (1 + CR_BAND / 2)) k++;
   if (k < 3 && d > CR_LOD[k] * (1 - CR_BAND / 2)) { const f = (d - CR_LOD[k] * (1 - CR_BAND / 2)) / (CR_LOD[k] * CR_BAND); crEmit(sp, i, k, f, 1); crEmit(sp, i, k + 1, 0, f); return; }
   crEmit(sp, i, k, 0, k === 3 ? 1 - sstep(CR_FAR * 0.8, CR_FAR, d) : 1);
@@ -128,7 +132,7 @@ function crEmit(sp, i, k, lo, hi) {
 // load time: every species' mesh levels, appended to main.js's mesh list (one shared vertex / index buffer)
 function crMeshes() {
   const out = [];
-  for (const sp of CR_ALL) { sp.meshes = [0, 1, 2, 3].map((k) => sp.mk(k).build()); out.push(...sp.meshes); sp.tris = sp.meshes.map((m) => m.ib.length / 3); }
+  for (const sp of CR_ALL) { sp.meshes = [0, 1, 2, 3].slice(0, sp.levels || 4).map((k) => sp.mk(k).build()); out.push(...sp.meshes); sp.tris = sp.meshes.map((m) => m.ib.length / 3); }
   return out;
 }
 // load time, after the meshes are uploaded: instance buffers and pipelines
@@ -301,6 +305,362 @@ const JELLY = crSpecies('jellyfish', JMAX, meshJelly, { vs: 'vsJelly', fs: 'fsJe
   },
 });
 
+// ================================================================ fish schools and mantas (stages 3, 4)
+// The schools still swim the loops makeWorld gave them (world.js SCH; mantas likewise), but the CPU now works out
+// where each fish is: that lets them keep clear of rock and dart away from the submarine, and lets each one take the
+// mesh level its distance calls for. A school's loop: P(ta) = centre + (R cos ta, 2.2 sin(3 ta + ph), 0.6 R sin ta);
+// a fish swims on it at its own phase, up to ±2.5 m beside it and ±1.6 m above or below, weaving a little.
+// ---------------------------------------------------------------- tuning: fish
+const FISH_MAX = 4500;       // fish slots (makeWorld's 4260 in schools + the passers-by)
+const FISH_QK = [1, 0.85, 0.6][LV]; // share of the school fish drawn per quality level (High, Medium, Low)
+const FISH_CLEAR = 1.5;      // metres kept between any fish of a school and rock, wreck or fluke (checked at load)
+const FISH_LAT = 3.0;        // how far a fish can be beside its school's path: ±2.5 m place + 0.5 m weave
+const FISH_VERT = 2.0;       // and above or below it: ±1.6 m + 0.4 m bob
+const FISH_HALF = 0.3;       // half a fish's length (big fish: half their own), added to the clearance
+const FISH_SCARE = 6;        // a fish takes fright when the submarine comes closer than this (m)...
+const FISH_CALM = 10;        // ...and calms down only once it is farther than this again (m)
+const FISH_WAVE = 7;         // speed at which the fright spreads through a school from the first fish (m/s)
+const FISH_REACH = 16;       // how far through the school it spreads (m from where it started)
+const FISH_HOLD = 1.5;       // seconds a school stays nervous after the submarine has gone beyond FISH_CALM
+const FISH_FLEE = 4.5;       // how far a frightened fish darts off its path (m); fish warned by the others go 60%
+const FISH_UPDOWN = 0.7;     // up or down share of the escape (each fish has its own sign, so the school splits)
+const FISH_DART = 4.5;       // spring rate darting away (1/s): quick, but eased in and out
+const FISH_BACK = 0.9;       // spring rate drifting back into the school afterwards (1/s): slow
+const FISH_ACC = 16;         // most acceleration a fish manages (m/s²): starts and stops are never instant
+const FISH_TAIL = 9;         // tail beat (rad/s) cruising...
+const FISH_TAILK = 1.6;      // ...and this share faster at full fright (integrated, so the rate changes smoothly)
+const FISH_BODY = 0.6;       // open water kept round a fish while it is off its path (m)
+const FISH_PITCH = 0.6;      // steepest climb or dive (vertical share of the heading)
+// passers-by (were main.js ESC): first slot, count, size, speed (m/s), species (0 blue, 1 silver jacks, 2 yellow)
+const FISH_ESC = [[0, 45, 0.3, 2.0, 0], [45, 6, 1.1, 1.25, 1], [51, 50, 0.19, 2.4, 2]], FISH_ESCN = 101;
+const FISH_ESCR = 70;        // radius of a passing school's loop (m); it crosses 8-14 m ahead of the camera
+const FISH_ESCLIFE = 40;     // seconds a passing school is followed (by then it is far off in the fog)
+// ---------------------------------------------------------------- tuning: mantas
+const MANTA_SCARE = 9;       // they notice the submarine from a little farther than fish...
+const MANTA_CALM = 15;       // ...and settle beyond this
+const MANTA_FLEE = 4;        // but only glide this far off their loop (m), rising a little
+const MANTA_EASE = 0.45;     // how fast they make up their minds (1/s): slow
+const MANTA_SPRING = 0.7;    // spring rate of the glide aside (1/s): slow and soft
+const MANTA_ACC = 2.5;       // most acceleration (m/s²)
+const MANTA_CLEAR = 1.5;     // metres between wing tips and rock: loop fit at load, and the escort at run time
+
+// ---------------------------------------------------------------- loops and clearance
+// pathAt fills PT: position, heading T, side S = up x T, Up = T x S, and |dP/dta|
+const PT = new Float64Array(13);
+function pathAt(cx, cy, cz, R, zs, ya, yk, ph, ta) {
+  const c = cos(ta), s = sin(ta), q = yk * ta + ph;
+  PT[0] = cx + R * c; PT[1] = cy + ya * sin(q); PT[2] = cz + zs * R * s;
+  const tx = -R * s, ty = ya * yk * cos(q), tz = zs * R * c, tl = sqrt(tx * tx + ty * ty + tz * tz) || 1;
+  PT[3] = tx / tl; PT[4] = ty / tl; PT[5] = tz / tl; PT[12] = tl;
+  let sx = PT[5], sz = -PT[3]; const sl = sqrt(sx * sx + sz * sz) || 1; sx /= sl; sz /= sl;
+  PT[6] = sx; PT[7] = 0; PT[8] = sz;
+  PT[9] = PT[4] * sz; PT[10] = PT[5] * sx - PT[3] * sz; PT[11] = -PT[4] * sx;
+}
+// is a loop (from angle a0 to a1, n steps) clear by `need` metres everywhere in its band (±lat beside, ±vert above)?
+function pathClear(cx, cy, cz, R, zs, ya, yk, ph, lat, vert, need, a0, a1, n) {
+  for (let k = 0; k <= n; k++) {
+    pathAt(cx, cy, cz, R, zs, ya, yk, ph, a0 + (a1 - a0) * k / n);
+    if (PT[1] + vert > -1.2) return false; // and under the surface
+    for (let b = 0; b < 9; b++) {
+      const u = (b % 3 - 1) * lat, v = ((b / 3 | 0) - 1) * vert;
+      if (crClear(PT[0] + PT[6] * u + PT[9] * v, PT[1] + PT[10] * v, PT[2] + PT[8] * u + PT[11] * v) < need) return false;
+    }
+  }
+  return true;
+}
+// Load time: a loop that is not clear is moved the least it takes: up or down (to ±16 m), sideways (4 to 30 m),
+// made smaller (down to 0.4 x), and last the school packed tighter round its path (or the manta made smaller), cheapest
+// first. Returns [cx, cy, cz, R, band scale] or null.
+const FIT_DY = 16, FIT_SHIFT = [4, 8, 12, 20, 30], FIT_R = [1, 0.85, 0.7, 0.55, 0.4], FIT_BAND = [1, 0.6, 0.35];
+const FIT_CAND = [];
+for (const e of FIT_BAND) for (const sc of FIT_R) for (let dy = -FIT_DY; dy <= FIT_DY; dy++)
+  for (const [ox, oz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, -0.7], [0.7, -0.7], [-0.7, 0.7]])
+    for (const sh of ox || oz ? FIT_SHIFT : [0]) FIT_CAND.push([abs(dy) + (1 - sc) * 30 + sh * 0.6 + (1 - e) * 40, sc, dy, ox * sh, oz * sh, e]);
+FIT_CAND.sort((a, b) => a[0] - b[0]);
+function fitLoop(cx, cy, cz, R, zs, ya, yk, ph, lat, vert, need) {
+  for (const [, sc, dy, ox, oz, e] of FIT_CAND) {
+    const r = R * sc, n = max(48, ceil(TAU * r / 1.5));
+    if (pathClear(cx + ox, cy + dy, cz + oz, r, zs, ya, yk, ph, lat * e, vert * e, need, 0, TAU, n)) return [cx + ox, cy + dy, cz + oz, r, e];
+  }
+  return null;
+}
+const CR_FIT = []; // what the load-time fit did (for the record: DBG and the console)
+
+// ---------------------------------------------------------------- fish state
+// per fish (stride 12): loop centre xyz, R, angular speed, phase, vertical phase, side offset, vertical offset, seed
+// (species in its integer part), length scale, school
+const FS = new Float64Array(FISH_MAX * 12);
+const FP = new Float64Array(FISH_MAX * 3), FH = new Float64Array(FISH_MAX * 3);   // where it is, its heading
+const FO = new Float64Array(FISH_MAX * 3), FV = new Float64Array(FISH_MAX * 3);   // offset from its path, its velocity
+const FTP = new Float64Array(FISH_MAX), FK = new Float64Array(FISH_MAX), FUD = new Float64Array(FISH_MAX); // tail phase, fright 0..1, up/down
+const FA = new Uint8Array(FISH_MAX), FQ = new Uint8Array(FISH_MAX); // 0 calm, 1 frightened, 2 warned by the others; drawn at this quality
+// per school (makeWorld's, then the three passer-by groups): first, end, on, nervous, origin and start of the fright,
+// last time the submarine was within FISH_CALM, fish still off their paths, bounds (centre, radius), end of life
+const SCMAX = 24, SC_I0 = new Int32Array(SCMAX), SC_I1 = new Int32Array(SCMAX), SC_ON = new Uint8Array(SCMAX), SC_A = new Uint8Array(SCMAX);
+const SC_O = new Float64Array(SCMAX * 3), SC_T0 = new Float64Array(SCMAX), SC_L = new Float64Array(SCMAX), SC_MOV = new Int32Array(SCMAX);
+const SC_B = new Float64Array(SCMAX * 4), SC_END = new Float64Array(SCMAX), SC_E = new Float64Array(SCMAX).fill(1); // ..., band scale
+let FN = 0, SCN = 0, SCE = 0; // fish slots in use, schools in all, first passer-by school
+const ESC_NEXT = new Float64Array(3);
+function fishSet(i, cx, cy, cz, R, spd, ph0, vph, seed, scale, g) {
+  const o = i * 12;
+  FS[o] = cx; FS[o + 1] = cy; FS[o + 2] = cz; FS[o + 3] = R; FS[o + 4] = spd; FS[o + 5] = ph0; FS[o + 6] = vph;
+  FS[o + 7] = (rnd() - 0.5) * 5; FS[o + 8] = (rnd() - 0.5) * 3.2; FS[o + 9] = seed; FS[o + 10] = scale; FS[o + 11] = g;
+  FUD[i] = rnd() < 0.5 ? -1 : 1; FTP[i] = rnd() * TAU; FA[i] = 0; FK[i] = 0;
+  FO[i * 3] = FO[i * 3 + 1] = FO[i * 3 + 2] = FV[i * 3] = FV[i * 3 + 1] = FV[i * 3 + 2] = 0;
+}
+// mantas (stride 8, as makeWorld gives them: centre xyz, R, phase, angular speed, size, vertical phase) + the escort
+const MMAX = 8, MS = new Float64Array(MMAX * 8), MO = new Float64Array(MMAX * 3), MV = new Float64Array(MMAX * 3), MP = new Float64Array(MMAX * 3), MH = new Float64Array(MMAX * 3);
+const MA = new Float64Array(MMAX), MF = new Uint8Array(MMAX), MFP = new Float64Array(MMAX), MSH = new Float64Array(MMAX), MESC = new Float64Array(3);
+let MN = 0, mescOn = false;
+
+function fishInit(Wd) {
+  rseed(315); const t0 = performance.now();
+  const src = Wd.fish, n = min(src.length / 9, FISH_MAX - FISH_ESCN);
+  // the schools, one loop each: check it, and move it if it runs through anything
+  let g = -1, cur = null;
+  for (let i = 0; i < n; i++) {
+    const o = i * 9;
+    if (src[o + 8] !== g) {
+      g = src[o + 8]; SC_I0[g] = i; SC_ON[g] = 1; SCN = g + 1;
+      const R = src[o + 3], vph = src[o + 7] * 17, need = FISH_CLEAR + FISH_HALF;
+      let c = [src[o], src[o + 1], src[o + 2], R, 1];
+      const ok = pathClear(c[0], c[1], c[2], R, 0.6, 2.2, 3, vph, FISH_LAT, FISH_VERT, need, 0, TAU, max(64, ceil(TAU * R / 1.2)));
+      if (!ok) { const f = fitLoop(c[0], c[1], c[2], R, 0.6, 2.2, 3, vph, FISH_LAT, FISH_VERT, need); CR_FIT.push(['school', g, c.map((v) => +v.toFixed(1)), f ? f.map((v) => +v.toFixed(1)) : 'none']); if (f) c = f; }
+      SC_B[g * 4] = c[0]; SC_B[g * 4 + 1] = c[1]; SC_B[g * 4 + 2] = c[2]; SC_B[g * 4 + 3] = c[3] + 9 + FISH_FLEE;
+      cur = c; SC_E[g] = c[4];
+    }
+    const c = cur, R0 = src[o + 3], R = c[3];
+    // as the old shader had it: phase spread along 26 m of the loop, size 0.75-1.25 x
+    fishSet(i, c[0], c[1], c[2], R, src[o + 5] * R0 / R, src[o + 7] * 6.3 + (rnd() - 0.5) * 26 / R, src[o + 7] * 17, src[o + 4], src[o + 6] * (0.75 + 0.5 * rnd()), g);
+    FS[i * 12 + 7] *= c[4]; FS[i * 12 + 8] *= c[4]; // packed tighter if the fit had to
+    FQ[i] = rnd() < FISH_QK ? 1 : 0;
+    SC_I1[g] = i + 1;
+  }
+  FN = n; SCE = SCN;
+  for (let e = 0; e < 3; e++) { const g2 = SCE + e; SC_I0[g2] = FN + FISH_ESC[e][0]; SC_I1[g2] = SC_I0[g2] + FISH_ESC[e][1]; SC_ON[g2] = 0; for (let i = SC_I0[g2]; i < SC_I1[g2]; i++) FQ[i] = 1; }
+  SCN = SCE + 3; FN += FISH_ESCN;
+  // the mantas, the same way (their band: the wing span beside, flapping and banking above and below)
+  const ms = Wd.mantas; MN = min(ms.length / 8, MMAX - 1);
+  for (let m = 0; m < MN; m++) {
+    for (let k = 0; k < 8; k++) MS[m * 8 + k] = ms[m * 8 + k];
+    const o = m * 8, sz = MS[o + 6];
+    if (!pathClear(MS[o], MS[o + 1], MS[o + 2], MS[o + 3], 0.75, 2.5, 2, MS[o + 7], sz, 0.65 * sz, MANTA_CLEAR, 0, TAU, max(64, ceil(TAU * MS[o + 3] / 1.2)))) {
+      const f = fitLoop(MS[o], MS[o + 1], MS[o + 2], MS[o + 3], 0.75, 2.5, 2, MS[o + 7], sz, 0.65 * sz, MANTA_CLEAR);
+      CR_FIT.push(['manta', m, [MS[o], MS[o + 1], MS[o + 2], MS[o + 3]].map((v) => +v.toFixed(1)), f ? f.map((v) => +v.toFixed(1)) : 'none']);
+      if (f) { for (let k = 0; k < 4; k++) MS[o + k] = f[k]; MS[o + 6] *= f[4]; }
+    }
+  }
+  // the escort: a manta circling high over the camera (main.js used to draw it), its loop trailing the camera
+  MS.set([0, 0, 0, 17, 0, 0.055, 3.4, 0.3], MN * 8); MN++;
+  for (let m = 0; m < MN; m++) { MFP[m] = MS[m * 8 + 7] * 5; MSH[m] = 1; }
+  CR_FIT.ms = performance.now() - t0;
+  if (CR_FIT.length) console.log('creature loops moved clear of rock:', JSON.stringify(CR_FIT), (CR_FIT.ms | 0) + ' ms');
+}
+
+// passers-by: now and then a school swims past the visor on a long, nearly straight arc of a 70 m loop, then goes on
+// into the fog. The arc it will swim (from a little before it comes into view until it is gone) has to be clear;
+// if a try is not, another crossing is tried, and if none is, it comes a little later.
+function fishEsc(t) {
+  if (menu) { ESC_NEXT[0] = t + 2; ESC_NEXT[1] = t + 12; ESC_NEXT[2] = t + 23; return; } // the first come right after the dive
+  for (let e = 0; e < 3; e++) {
+    const g = SCE + e;
+    if (SC_ON[g] && t > SC_END[g]) SC_ON[g] = 0;
+    if (t < ESC_NEXT[e]) continue;
+    ESC_NEXT[e] = escSpawn(e, g, t) ? t + 18 + rnd() * 16 : t + 4;
+  }
+}
+function escSpawn(e, g, t) {
+  const [, n, size, v, sp] = FISH_ESC[e], R = FISH_ESCR, fl = hypot(F[FX], F[FZ]) || 1, fx = F[FX] / fl, fz = F[FZ] / fl;
+  for (let tr = 0; tr < 12; tr++) {
+    const ahead = 8 + rnd() * 6, side = (rnd() - 0.5) * 6, qx = CRC[0] + fx * ahead - fz * side, qz = CRC[2] + fz * ahead + fx * side;
+    const sg = rnd() < 0.5 ? -1 : 1, a0 = atan2(fz, fx / 0.6) + (rnd() - 0.5) * 0.6;
+    const cx = qx - R * cos(a0), cy = CRC[1] + (rnd() - 0.6) * 2.5, cz = qz - R * 0.6 * sin(a0), by = sg * v / R, vph = rnd() * TAU;
+    const ts = a0 - sg * 22 / R, te = ts + by * FISH_ESCLIFE;
+    if (!pathClear(cx, cy, cz, R, 0.6, 2.2, 3, vph, FISH_LAT, FISH_VERT, FISH_CLEAR + size * 0.5, ts - sg * 13 / R, te + sg * 13 / R, ceil(v * FISH_ESCLIFE / 1.5) + 18)) continue;
+    for (let i = SC_I0[g]; i < SC_I1[g]; i++) fishSet(i, cx, cy, cz, R, by, ts - t * by + (rnd() - 0.5) * 26 / R, vph, sp + rnd() * 0.999, size * (0.75 + 0.5 * rnd()), g);
+    SC_ON[g] = 1; SC_A[g] = 0; SC_MOV[g] = 0; SC_END[g] = t + FISH_ESCLIFE;
+    SC_B[g * 4] = cx; SC_B[g * 4 + 1] = cy; SC_B[g * 4 + 2] = cz; SC_B[g * 4 + 3] = R + 9 + FISH_FLEE;
+    return true;
+  }
+  return false;
+}
+
+const FISH = crSpecies('fish', FISH_MAX, meshFishL, { vs: 'vsFish', fs: 'fsFish',
+  put(i, a, o, k) {
+    a[o] = FP[i * 3]; a[o + 1] = FP[i * 3 + 1]; a[o + 2] = FP[i * 3 + 2]; a[o + 3] = FS[i * 12 + 10];
+    a[o + 4] = FH[i * 3]; a[o + 5] = FH[i * 3 + 1]; a[o + 6] = FH[i * 3 + 2]; a[o + 7] = FTP[i];
+    a[o + 8] = FS[i * 12 + 9]; a[o + 9] = FK[i]; a[o + 10] = k; a[o + 11] = 0.22 * (1 + 0.5 * FK[i]);
+  },
+  step(dt, t) {
+    const sx = CRC[0], sy = CRC[1], sz = CRC[2];
+    fishEsc(t);
+    for (let g = 0; g < SCN; g++) {
+      if (!SC_ON[g]) continue;
+      const bx = SC_B[g * 4] - sx, by = SC_B[g * 4 + 1] - sy, bz = SC_B[g * 4 + 2] - sz, br = SC_B[g * 4 + 3];
+      const dc = sqrt(bx * bx + by * by + bz * bz) - br;
+      // a school far away and out of view, calm and on its path, is skipped
+      if (dc > FISH_CALM && !SC_A[g] && !SC_MOV[g] && (dc > CR_FAR || !crSee(bx, by, bz, br))) continue;
+      let minD = 1e9, mov = 0;
+      for (let i = SC_I0[g]; i < SC_I1[g]; i++) {
+        if (!FQ[i]) continue;
+        const o = i * 12, p = i * 3, spd = FS[o + 4], sd = FS[o + 9];
+        pathAt(FS[o], FS[o + 1], FS[o + 2], FS[o + 3], 0.6, 2.2, 3, FS[o + 6], t * spd + FS[o + 5]);
+        const we = SC_E[g], la = FS[o + 7] + sin(t * 0.6 + sd * 40) * 0.5 * we, ve = FS[o + 8] + cos(t * 0.5 + sd * 31) * 0.4 * we;
+        const px = PT[0] + PT[6] * la + PT[9] * ve, py = PT[1] + PT[10] * ve, pz = PT[2] + PT[8] * la + PT[11] * ve;
+        let ox = FO[p], oy = FO[p + 1], oz = FO[p + 2], vx = FV[p], vy = FV[p + 1], vz = FV[p + 2];
+        const qx = px + ox - sx, qy = py + oy - sy, qz = pz + oz - sz, d = sqrt(qx * qx + qy * qy + qz * qz);
+        if (d < minD) minD = d;
+        // fright: the submarine close, or the wave of alarm from the first frightened fish reaching this one
+        if (!FA[i]) {
+          if (d < FISH_SCARE) { FA[i] = 1; if (!SC_A[g]) { SC_A[g] = 1; SC_O[g * 3] = sx; SC_O[g * 3 + 1] = sy; SC_O[g * 3 + 2] = sz; SC_T0[g] = SC_L[g] = t; } }
+          else if (SC_A[g]) { const r = hypot(px - SC_O[g * 3], py - SC_O[g * 3 + 1], pz - SC_O[g * 3 + 2]); if (r < FISH_REACH && (t - SC_T0[g]) * FISH_WAVE > r) FA[i] = 2; }
+        } else if (d > FISH_CALM && !SC_A[g]) FA[i] = 0;
+        if (FA[i] || ox * ox + oy * oy + oz * oz + vx * vx + vy * vy + vz * vz > 1e-6) {
+          // where it wants to be: away from the submarine (sideways) and up or down; or back on its path
+          let tx = 0, ty = 0, tz = 0, w = FISH_BACK;
+          if (FA[i]) {
+            const ax = px - sx, az = pz - sz, al = sqrt(ax * ax + az * az) || 1, k = FA[i] === 1 ? FISH_FLEE : FISH_FLEE * 0.6;
+            const ud = FUD[i] * FISH_UPDOWN, hn = sqrt(1 - ud * ud);
+            tx = ax / al * hn * k; ty = ud * k; tz = az / al * hn * k; w = FISH_DART;
+          }
+          // a critically damped spring, its pull capped: it speeds up, then slows into place
+          let ax = (tx - ox) * w * w - 2 * w * vx, ay = (ty - oy) * w * w - 2 * w * vy, az = (tz - oz) * w * w - 2 * w * vz;
+          const am = sqrt(ax * ax + ay * ay + az * az); if (am > FISH_ACC) { const f = FISH_ACC / am; ax *= f; ay *= f; az *= f; }
+          vx += ax * dt; vy += ay * dt; vz += az * dt; ox += vx * dt; oy += vy * dt; oz += vz * dt;
+          // off its path it might reach rock: it turns away along the rock instead
+          const c = crClear(px + ox, py + oy, pz + oz), need = FISH_BODY + FS[o + 10] * 0.5;
+          if (c < need) {
+            crAway(px + ox, py + oy, pz + oz); const k = need - c; ox += CRG[0] * k; oy += CRG[1] * k; oz += CRG[2] * k;
+            const vn = vx * CRG[0] + vy * CRG[1] + vz * CRG[2]; if (vn < 0) { vx -= CRG[0] * vn; vy -= CRG[1] * vn; vz -= CRG[2] * vn; }
+          }
+          if (py + oy > -0.8) { oy = -0.8 - py; vy = min(vy, 0); }
+          mov++;
+        } else ox = oy = oz = vx = vy = vz = 0;
+        FO[p] = ox; FO[p + 1] = oy; FO[p + 2] = oz; FV[p] = vx; FV[p + 1] = vy; FV[p + 2] = vz;
+        // fright shows in the tail: it beats faster and wider (the phase is summed, so it never jumps)
+        const fk = FK[i] += ((FA[i] ? 1 : 0) - FK[i]) * min(1, dt * 3);
+        FTP[i] = (FTP[i] + dt * FISH_TAIL * (1 + FISH_TAILK * fk)) % TAU;
+        // heading: along its path plus its dart, so the head turns the way it flees
+        const vp = spd * PT[12];
+        let hx = PT[3] * vp + vx, hy = PT[4] * vp + vy, hz = PT[5] * vp + vz, hl = sqrt(hx * hx + hy * hy + hz * hz) || 1;
+        hx /= hl; hy /= hl; hz /= hl;
+        if (abs(hy) > FISH_PITCH) { const f = sqrt((1 - FISH_PITCH * FISH_PITCH) / max(1e-6, hx * hx + hz * hz)); hy = sign(hy) * FISH_PITCH; hx *= f; hz *= f; }
+        FH[p] = hx; FH[p + 1] = hy; FH[p + 2] = hz;
+        FP[p] = px + ox; FP[p + 1] = py + oy; FP[p + 2] = pz + oz;
+        crPut(FISH, i, FP[p], FP[p + 1], FP[p + 2], FS[o + 10] * 0.6);
+      }
+      if (SC_A[g]) { if (minD < FISH_CALM) SC_L[g] = t; else if (t - SC_L[g] > FISH_HOLD) SC_A[g] = 0; }
+      SC_MOV[g] = mov;
+    }
+  },
+});
+
+const MANTA = crSpecies('manta', MMAX, () => meshManta(), { vs: 'vsManta', fs: 'fsManta', levels: 1, far: CR_FAR * 1.4,
+  put(i, a, o) {
+    a[o] = MP[i * 3]; a[o + 1] = MP[i * 3 + 1]; a[o + 2] = MP[i * 3 + 2]; a[o + 3] = MS[i * 8 + 6] * MSH[i];
+    a[o + 4] = MH[i * 3]; a[o + 5] = MH[i * 3 + 1]; a[o + 6] = MH[i * 3 + 2]; a[o + 7] = -0.28 * sign(MS[i * 8 + 5]);
+    a[o + 8] = MS[i * 8 + 7]; a[o + 9] = MFP[i]; a[o + 10] = 0; a[o + 11] = 0;
+  },
+  step(dt, t) {
+    const sx = CRC[0], sy = CRC[1], sz = CRC[2];
+    // the escort's loop trails the camera
+    const ke = mescOn ? min(1, dt * 0.35) : 1; mescOn = true;
+    MESC[0] += (sx - MESC[0]) * ke; MESC[1] += (sy - MESC[1]) * ke; MESC[2] += (sz - MESC[2]) * ke;
+    const e = (MN - 1) * 8; MS[e] = MESC[0]; MS[e + 1] = MESC[1] + 3.5; MS[e + 2] = MESC[2];
+    for (let m = 0; m < MN; m++) {
+      const o = m * 8, p = m * 3, spd = MS[o + 5], s = MS[o + 6];
+      pathAt(MS[o], MS[o + 1], MS[o + 2], MS[o + 3], 0.75, 2.5, 2, MS[o + 7], t * spd + MS[o + 4]);
+      const px = PT[0], py = PT[1], pz = PT[2], Sx = PT[6], Sz = PT[8];
+      let ox = MO[p], oy = MO[p + 1], oz = MO[p + 2], vx = MV[p], vy = MV[p + 1], vz = MV[p + 2];
+      const d = hypot(px + ox - sx, py + oy - sy, pz + oz - sz);
+      MF[m] = d < MANTA_SCARE ? 1 : d > MANTA_CALM ? 0 : MF[m];
+      MA[m] += (MF[m] - MA[m]) * min(1, dt * MANTA_EASE);
+      // drift aside and a little up, slowly
+      let ax = px - sx, az = pz - sz; const al = sqrt(ax * ax + az * az) || 1, k = MANTA_FLEE * MA[m];
+      const tx = ax / al * 0.85 * k, ty = 0.5 * k, tz = az / al * 0.85 * k, w = MANTA_SPRING;
+      ax = (tx - ox) * w * w - 2 * w * vx; let ay = (ty - oy) * w * w - 2 * w * vy; az = (tz - oz) * w * w - 2 * w * vz;
+      const am = sqrt(ax * ax + ay * ay + az * az); if (am > MANTA_ACC) { const f = MANTA_ACC / am; ax *= f; ay *= f; az *= f; }
+      vx += ax * dt; vy += ay * dt; vz += az * dt; ox += vx * dt; oy += vy * dt; oz += vz * dt;
+      // never into rock: the body and both wing tips (the escort's loop is not checked at load: this keeps it clear)
+      let cm = 1e9, wx = 0, wy = 0, wz = 0;
+      for (let b = -1; b <= 1; b++) { const qx = px + ox + Sx * s * 0.9 * b, qy = py + oy, qz = pz + oz + Sz * s * 0.9 * b, c = crClear(qx, qy, qz); if (c < cm) { cm = c; wx = qx; wy = qy; wz = qz; } }
+      if (cm < MANTA_CLEAR) {
+        crAway(wx, wy, wz); const kk = min(MANTA_CLEAR - cm, 2 * dt + 0.02); ox += CRG[0] * kk; oy += CRG[1] * kk; oz += CRG[2] * kk;
+        const vn = vx * CRG[0] + vy * CRG[1] + vz * CRG[2]; if (vn < 0) { vx -= CRG[0] * vn; vy -= CRG[1] * vn; vz -= CRG[2] * vn; }
+      }
+      if (py + oy > -1.5) { oy = -1.5 - py; vy = min(vy, 0); }
+      MO[p] = ox; MO[p + 1] = oy; MO[p + 2] = oz; MV[p] = vx; MV[p + 1] = vy; MV[p + 2] = vz;
+      // last resort: still touching rock, it shrinks away (and grows back once clear)
+      MSH[m] += ((cm < 0.3 ? 0 : 1) - MSH[m]) * min(1, dt * 1.5);
+      MFP[m] = (MFP[m] + dt * 1.25 * (1 + 0.6 * MA[m])) % TAU;
+      const vp = spd * PT[12];
+      let hx = PT[3] * vp + vx, hy = PT[4] * vp + vy, hz = PT[5] * vp + vz; const hl = sqrt(hx * hx + hy * hy + hz * hz) || 1;
+      MH[p] = hx / hl; MH[p + 1] = hy / hl; MH[p + 2] = hz / hl;
+      MP[p] = px + ox; MP[p + 1] = py + oy; MP[p + 2] = pz + oz;
+      if (MSH[m] > 0.02) crPut(MANTA, m, MP[p], MP[p + 1], MP[p + 2], s * 2);
+    }
+  },
+});
+
+// ---------------------------------------------------------------- fish mesh
+// Length ~1.08 (nose +x at 0.51, tail fork tips at -0.57), flattened sideways (z). aux: 0.1 body, 0.9 eyes,
+// 0.4 dorsal / anal / pelvic fins, -0.4 pectoral fins (they scull), 0.6 tail.
+// Levels: [body rings, ring sides, eye rings (0: the eye is painted on), fin segments, tail segments]
+const FISH_LODS = [
+  [30, 24, 5, 6, 6], // < 4 m: round eyes, every fin with its rays, pelvic fins
+  [16, 14, 3, 3, 3], // 4-10 m
+  [9, 8, 0, 2, 2],   // 10-25 m: painted eyes, no pelvic fins
+  [5, 5, 0, 1, 1],   // > 25 m: body, tail and dorsal fin
+];
+const fishProf = (u) => { const b = pow(sin(PI * min(1, pow(u, 0.62))), 0.75); return [0.168 * b + 0.026 * u * u, 0.064 * b + 0.009 * u * u]; };
+function meshFishL(lv) {
+  const [N, SD, ER, FSG, TS] = FISH_LODS[lv], m = new Mesh(), x0 = 0.5, x1 = -0.33, rings = [];
+  const U = (x) => clamp((x0 - x) / (x0 - x1), 0, 1), top = (x) => fishProf(U(x))[0] - 0.012 * (1 - U(x)), bot = (x) => -fishProf(U(x))[0] * 0.88 - 0.012 * (1 - U(x));
+  const nose = m.v(x0 + 0.012, -0.012, 0, 0.1);
+  for (let i = 1; i <= N; i++) {
+    const u = i / N, x = x0 + (x1 - x0) * u, [h, w] = fishProf(u), r = [];
+    for (let k = 0; k < SD; k++) { const a = k / SD * TAU, sy = sin(a), cy = cos(a); r.push(m.v(x, sy * h * (sy > 0 ? 1 : 0.88) - 0.012 * (1 - u), cy * w, 0.1)); }
+    rings.push(r);
+  }
+  for (let k = 0; k < SD; k++) m.tri(nose, rings[0][k], rings[0][(k + 1) % SD]);
+  for (let i = 0; i < N - 1; i++) for (let k = 0; k < SD; k++) { const k2 = (k + 1) % SD; m.quad(rings[i][k], rings[i + 1][k], rings[i + 1][k2], rings[i][k2]); }
+  // a fin: a membrane between its base A(t) and free edge B(t), nT x nS quads
+  const memb = (A, B, nT, nS, aux) => {
+    const gr = [];
+    for (let s = 0; s <= nS; s++) { const r = []; for (let t = 0; t <= nT; t++) { const a = A(t / nT), b = B(t / nT), f = s / nS; r.push(m.v(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, aux)); } gr.push(r); }
+    for (let s = 0; s < nS; s++) for (let t = 0; t < nT; t++) m.quad(gr[s][t], gr[s][t + 1], gr[s + 1][t + 1], gr[s + 1][t]);
+  };
+  const nT = max(2, FSG * 2), nS = max(1, FSG >> 1);
+  // dorsal fin: tall in front, swept back
+  memb((t) => { const x = 0.2 - 0.32 * t; return [x, top(x) - 0.006, 0]; }, (t) => { const x = 0.2 - 0.32 * t; return [x - 0.07 * sin(PI * t), top(x) + 0.105 * sin(PI * pow(t, 0.55)), 0]; }, nT, nS, 0.4);
+  if (lv < 3) {
+    // anal fin, pectoral fins (they scull), pelvic fins up close
+    memb((t) => { const x = -0.06 - 0.15 * t; return [x, bot(x) + 0.006, 0]; }, (t) => { const x = -0.06 - 0.15 * t; return [x - 0.04 * sin(PI * t), bot(x) - 0.055 * sin(PI * pow(t, 0.6)), 0]; }, nT, nS, 0.4);
+    for (const sg of [1, -1]) {
+      memb((t) => [0.31 - 0.05 * t, -0.03 - 0.02 * t, sg * 0.052], (t) => [0.31 - 0.05 * t - 0.12 - 0.03 * t, -0.06 - 0.03 * t, sg * (0.11 - 0.02 * t)], max(1, FSG), nS, -0.4);
+      if (lv < 2) memb((t) => [0.17 - 0.05 * t, bot(0.17) + 0.01, sg * (0.012 + 0.006 * t)], (t) => [0.17 - 0.05 * t - 0.07, bot(0.17) - 0.035 + 0.01 * t, sg * (0.03 + 0.01 * t)], max(1, FSG >> 1), 1, 0.4);
+    }
+  }
+  // forked tail: two lobes, each between its leading edge and the fork's inner edge
+  for (const sg of [1, -1]) memb((t) => [x1 + 0.01 - 0.14 * t - 0.11 * t * t * t, sg * (0.04 * t + 0.19 * t * t * t * t), 0], (t) => [x1 + 0.01 - 0.25 * t, sg * (0.03 + 0.2 * pow(t, 0.9)), 0], max(2, TS * 2), max(1, TS >> 1), 0.6);
+  // eyes: domes standing a little out of the head
+  if (ER) for (const sg of [1, -1]) {
+    const cx = 0.385, cy = 0.03, cz = sg * 0.046, r = 0.026, NA = ER * 3, ap = m.v(cx, cy, cz + sg * r, 0.9);
+    let prev = null;
+    for (let j = 1; j <= ER; j++) {
+      const th = j / ER * PI * 0.5, cur = [];
+      for (let k = 0; k < NA; k++) { const a = k / NA * TAU; cur.push(m.v(cx + cos(a) * sin(th) * r, cy + sin(a) * sin(th) * r, cz + sg * cos(th) * r, 0.9)); }
+      for (let k = 0; k < NA; k++) {
+        const k2 = (k + 1) % NA;
+        if (!prev) { if (sg > 0) m.tri(ap, cur[k], cur[k2]); else m.tri(ap, cur[k2], cur[k]); }
+        else if (sg > 0) m.quad(prev[k], cur[k], cur[k2], prev[k2]); else m.quad(prev[k], prev[k2], cur[k2], cur[k]);
+      }
+      prev = cur;
+    }
+  }
+  return m;
+}
+
 // ================================================================ shaders
 // creature instance input (vbSolid + ibCr)
 const S_CRI = /*wgsl*/`
@@ -393,6 +753,126 @@ const W_CRE = S_B + S_CRI + S_JELLY + /*wgsl*/`
   al *= mix(.2, 1., T) * ss(1., 2.6, dist);
   let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
   return vec4f(min(c * al, vec3f(20.)), al);
+}
+// fish: a = position, length scale; b = heading, tail-beat phase; c = seed (species in the integer part), fright,
+// mesh level, tail swing; d = dither range
+struct FO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
+@vertex fn vsFish(i: CVI) -> FO {
+  var o: FO;
+  let T = normalize(i.b.xyz); let S = normalize(cross(vec3f(0., 1., 0.), T)); let Up = cross(T, S);
+  let sz = i.a.w; var l = i.p * sz; var n = i.n.xyz;
+  // the tail beat: a wave running back along the body, swinging wider towards the tail (rate and width from the CPU)
+  let q = i.b.w + i.p.x * 1.5; let a = i.c.w * (.25 * sz - l.x);
+  l.z += sin(q) * a;
+  let sl = cos(q) * 1.5 / sz * a - sin(q) * i.c.w; // slope of that swing along the body, to bend the normals with it
+  n = vec3f(n.x - sl * n.z, n.y, n.z);
+  // pectoral fins scull gently, and fold in against the body when the fish bolts
+  if (i.n.w < -.2) { let f = sat((.31 - i.p.x) / .15); l.y += sin(g.cam.w * 5. + i.c.x * 20.) * .02 * f * sz; l.z = mix(l.z, l.z * .55, i.c.y * f); }
+  let w = i.a.xyz + T * l.x + Up * l.y + S * l.z;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = T * n.x + Up * n.y + S * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = i.n.w;
+  return o;
+}
+@fragment fn fsFish(i: FO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  let n0 = normalize(i.n); let n = select(-n0, n0, ff);
+  let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp);
+  let z = zone(i.wp); let vv = vol(i.wp); let p = i.op; let sd = i.k.x; let sp = floor(sd); let lv = i.k.z;
+  // countershading: a dark back (from above it melts into the deep), a pale belly (from below into the light)
+  var back = vec3f(.018, .065, .17); var belly = vec3f(.44, .53, .6); var finc = vec3f(.22, .36, .55);
+  if (sp == 1.) { back = vec3f(.12, .17, .22); belly = vec3f(.80, .83, .86); finc = vec3f(.4, .45, .5); }
+  else if (sp == 2.) { back = vec3f(.92, .55, .10); belly = vec3f(1., .88, .30); finc = vec3f(1., .75, .2); }
+  let up = ss(-.06, .06, p.y);
+  var alb = mix(belly, back, up);
+  var spec = .6; var trn = 0.; var body = 0.;
+  if (i.u > 0. && i.u < .3) {
+    body = 1.;
+    // a gold stripe on some of the blue ones (as before), the lateral line, the gill cover, the mouth
+    if (sp == 0.) { alb = mix(alb, vec3f(.95, .8, .3), step(.86, fract(sd * 7.7)) * .6 * ss(.025, .008, abs(p.y - .01))); }
+    let near = ss(1.6, .4, lv); // the fine marks only on the two nearest levels
+    alb *= 1. - .3 * near * ss(.007, .0, abs(p.y - .022 - .02 * sin(p.x * 5.))) * ss(.35, .2, p.x) * ss(-.3, -.15, p.x);
+    alb *= 1. - .35 * ss(.012, .0, abs(length(vec2f(p.x - .45, p.y * 1.1)) - .12)) * step(p.x, .45) * ss(.12, .0, abs(p.y));
+    // close up: the scale rows (darker edges, offset every other row)
+    let qe = vec2f(p.x * 55., p.y * 55. + floor(p.x * 55.) * .5); let fe = abs(fract(qe) - .5);
+    alb *= 1. - .22 * ss(.36, .5, max(fe.x, fe.y)) * ss(.6, .1, lv) * ss(.35, .2, p.x) * ss(-.33, -.2, p.x);
+    alb *= 1. - .5 * ss(.006, .0, abs(p.y + .012 - (p.x - .45) * .25)) * ss(.44, .49, p.x);
+    // far levels have no eye domes: a painted eye
+    if (lv > 1.5) { alb = mix(alb, vec3f(.02), ss(.032, .02, length(vec2f(p.x - .385, p.y - .03)))); }
+  } else if (i.u > .8) {
+    // eye: dark pupil, a gold ring round it, glassy
+    let er = length(vec2f(p.x - .385, p.y - .03)) / .026;
+    alb = mix(vec3f(.75, .58, .2), vec3f(.01), ss(.66, .54, er)); spec = 3.;
+  } else {
+    // fins: thin, with rays, the light shining through them
+    var ray = .5 + .5 * sin(p.x * 140.);
+    if (i.u > .5) { ray = .5 + .5 * sin(atan2(p.y, p.x + .33) * 46.); }
+    else if (i.u < -.2) { ray = .5 + .5 * sin(atan2(p.y + .03, p.x - .31) * 30.); }
+    alb = finc * (1. - .3 * ray * ss(2.5, 1., lv)) * mix(1., .8, up);
+    trn = .8; spec = .3;
+  }
+  let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .05);
+  let ca = caus(i.wp, dist);
+  let ndl = dot(n, L); let H = normalize(V + L);
+  var c = alb * (E * (.2 + .8 * sat(ndl)) * (.45 + ca) + amb(i.wp, n, vv.g, z) * 1.1);
+  c += alb * trn * (E * pow(sat(dot(-V, L)), 2.) * .8 + amb(i.wp, -n, vv.g, z) * .4);
+  c += E * pow(sat(dot(n, H)), 24.) * .9 * spec + vec3f(.3, .6, .7) * pow(1. - sat(dot(n, V)), 3.) * .25 * vv.g;
+  // scales, up close: each one tilts its own way; some flash in the sunlight, and in the headlight (lit from the eye)
+  if (body > 0. && lv < 1.5) {
+    let qs = vec2f(p.x * 55., p.y * 55. + floor(p.x * 55.) * .5); let id = floor(qs); let h = hs(id.x * 13.1 + id.y * 7.7 + sd * 3.);
+    let tn = normalize(n + (vec3f(hs(h + .1), hs(h + .2), hs(h + .3)) - .5) * .7);
+    let gl = step(.5, h) * (1. - .5 * up) * ss(1.5, .5, lv);
+    c += (E * pow(sat(dot(tn, H)), 60.) * 3. + vec3f(.55, .75, .9) * pow(sat(dot(tn, V)), 40.) * .35) * gl;
+  }
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
+}
+
+// manta rays (moved here from shaders.js W_ANIM): a = position, size; b = heading, bank; c = seed, flap phase; d = dither
+struct MO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) sd: f32, @location(4) @interpolate(flat) fd: vec2f };
+@vertex fn vsManta(i: CVI) -> MO {
+  var o: MO;
+  let t = g.cam.w; let sz = i.a.w;
+  let T = normalize(i.b.xyz); var S = normalize(cross(vec3f(0., 1., 0.), T)); var Up = cross(T, S);
+  let bank = i.b.w;
+  let S2 = S * cos(bank) + Up * sin(bank); Up = Up * cos(bank) - S * sin(bank); S = S2;
+  let u = i.n.w; let au = abs(u);
+  let fp = i.c.y - au * 1.2;
+  let amp = .36 * pow(au, 1.6);
+  var l = i.p;
+  l.y += amp * sin(fp) - .1 * sin(i.c.y);
+  let tail = ss(-.5, -1.9, l.z) * step(au, .001);
+  l.x += tail * sin(t * .8 + l.z * 2.) * .12;
+  let sl = (.576 * pow(au, .6) * sin(fp) - .43 * pow(au, 1.6) * cos(fp)) * sign(u);
+  let ln = normalize(vec3f(i.n.x - sl * i.n.y, i.n.y + sl * i.n.x, i.n.z));
+  let w = i.a.xyz + (S * l.x + Up * l.y + T * l.z) * sz;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = S * ln.x + Up * ln.y + T * ln.z; o.op = i.p; o.sd = i.c.x; o.fd = i.d.xy;
+  return o;
+}
+@fragment fn fsManta(i: MO) -> @location(0) vec4f {
+  let dist = length(i.wp - g.cam.xyz);
+  let ca = caus(i.wp, dist);
+  let tx = textureSample(tD, sR, i.op.xz * .9 + i.sd);
+  let n = normalize(i.n + (vec3f(tx.r, 0., tx.g) - vec3f(.5, 0., .5)) * .5); let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp);
+  let z = zone(i.wp); let vv = vol(i.wp);
+  let top = ss(-.2, .25, normalize(i.n).y);
+  let au = abs(i.op.x);
+  let gill = ss(.25, .0, abs(au - .13) * 8.) * ss(.04, .12, i.op.z) * ss(.34, .26, i.op.z) * ss(.2, .8, sin(i.op.z * 110.));
+  var belly = vec3f(.13, .17, .21) * (.6 + .6 * tx.b) * (1. - .7 * gill);
+  belly = mix(belly, vec3f(.05, .08, .11), sat(ss(.45, .9, au + tx.a * .35) + ss(-.1, -.4, i.op.z + tx.b * .2) * .7));
+  var back = vec3f(.04, .065, .10) + vec3f(.10, .16, .2) * ss(.5, .75, tx.a);
+  back = mix(back, vec3f(.36, .46, .52), ss(.25, .0, abs(au - .26) * 3.5 + abs(i.op.z - .12) * 5.) * .8);
+  var alb = mix(belly, back, top);
+  let E = sunE(i.wp.y, z) * shadow4(i.wp + n * .3);
+  let ndv = sat(dot(n, V));
+  let ir = .5 + .5 * cos(TAU * (vec3f(0., .33, .67) + ndv * 1.1 + tx.a * 1.5 + .55));
+  let fillN = vec3f(n.x, abs(n.y) * .55 + .25, n.z);
+  var c = alb * (E * sat(dot(n, L)) * (.3 + ca) + amb(i.wp, fillN, vv.g, z) * 1.1 + side(i.wp, n, 1., z) * .8);
+  c += ir * vec3f(.35, .16, .6) * (.07 + .22 * tx.b) * (.4 + E.g * .2 * ca.g) * (1. - top * .3);
+  c += E * pow(sat(dot(n, normalize(V + L))), 30.) * .5 * (.3 + ca);
+  let sky = amb(i.wp, vec3f(0., 1., 0.), vv.g, z);
+  c += alb * sky * ca * .45 * (1. - top) + sky * pow(1. - ndv, 3.) * .35;
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
 }
 `;
 const W_CREG = S_G + /*wgsl*/`
