@@ -76,6 +76,7 @@ const ckOpen = (cc) => GM.showSearch && (RP.on ? rpOpen(cc) : GM.rv >= 1 && sSta
 function drawCockpit(dt) {
   ckResize(); ckT += dt;
   const c = ck, t = ckT;
+  if (GM.pos !== ckLyPos) { if (abs(GM.pos - ckLyPos) === GNX) ckLyT = t; ckLyPos = GM.pos; } // a move up or down
   c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, ckW, ckH); c.drawImage(ckStatic, 0, 0);
   c.setTransform(ckS, 0, 0, ckS, 0, 0);
   ckBtns = [];
@@ -293,10 +294,24 @@ function ckCell(c, cc, sx, sy, S, n) {
   heatCell(c, cc, sx, sy, S); // teach.js: h / h* heat map (Y)
   if (cc === rpCur()) { c.strokeStyle = '#ffffff'; c.lineWidth = max(1.5, S * 0.14); c.strokeRect(sx - S * 0.45, sy - S * 0.45, S * 0.9, S * 0.9); }
   if (!gPass[cc]) { c.fillStyle = gTerr[cc] === 3 ? 'rgba(150,110,70,.55)' : 'rgba(70,92,100,.62)'; c.fillRect(sx - S / 2, sy - S / 2, S, S); return; }
-  if (gSon[cc]) { c.fillStyle = 'rgba(255,60,50,.2)'; c.fillRect(sx - S / 2, sy - S / 2, S, S); }
   if (gTerr[cc] === 1) { c.fillStyle = 'rgba(110,230,120,.55)'; for (let k = 0; k < 3; k++) c.fillRect(sx - S * 0.3 + k * S * 0.25, sy - S * 0.15 + (k & 1) * S * 0.3, S * 0.1, S * 0.1); }
   if (ckClosed(cc, n)) { c.fillStyle = 'rgba(95,230,255,.42)'; c.fillRect(sx - S * 0.4, sy - S * 0.4, S * 0.8, S * 0.8); }
   else if (ckOpen(cc)) { c.strokeStyle = 'rgba(255,184,77,.9)'; c.lineWidth = max(1, S * 0.09); c.strokeRect(sx - S * 0.36, sy - S * 0.36, S * 0.72, S * 0.72); }
+  // sonar last, over the search marks, so a covered cell always shows
+  if (gSon[cc]) { c.fillStyle = 'rgba(255,60,50,.26)'; c.fillRect(sx - S / 2, sy - S / 2, S, S); c.strokeStyle = 'rgba(255,90,80,.35)'; c.lineWidth = 1; c.strokeRect(sx - S / 2 + 0.5, sy - S / 2 + 0.5, S - 1, S - 1); }
+}
+// A station covers a ball of radius r (cells; game.js newSea). The maps mark its reach with one dashed circle only;
+// what it covers on the layer shown is the red cells. Its slice on layer y has radius sqrt(r² - dy²), or 0 when the
+// layer is above or below the ball: the minimap's sonar sweep grows to that radius and fades out before it.
+const ckSonR = (s, y) => { const dy = y - gy(s.c); return dy * dy <= s.r * s.r ? sqrt(s.r * s.r - dy * dy) : 0; };
+// how many layers a station is below (▼) or above (▲): shown only for a moment after a move up or down, then faded
+const CK_LAYER_SHOW = 2.5, CK_LAYER_FADE = 0.6; // seconds
+let ckLyPos = -1, ckLyT = -1e9;
+// the station's whole reach as a faint dashed circle, plus the layer label while it is showing
+function ckSonReach(c, s, sx, sy, R, y) {
+  c.save(); c.setLineDash([4, 4]); c.strokeStyle = 'rgba(255,110,95,.6)'; c.lineWidth = 1.5; c.beginPath(); c.arc(sx, sy, R, 0, TAU); c.stroke(); c.restore();
+  const dy = gy(s.c) - y, a = clamp((CK_LAYER_SHOW + CK_LAYER_FADE - (ckT - ckLyT)) / CK_LAYER_FADE, 0, 1);
+  if (dy && a > 0) { ckGlow(c, `rgba(0,0,0,${0.9 * a})`, 4); ckTxt(c, `${dy < 0 ? '▼' : '▲'}${abs(dy)}`, sx + 7, sy - 8, 14, `rgba(255,176,165,${a})`, 'left', 800); ckNoGlow(c); }
 }
 // the minimap (bottom right): heading up, the submarine's layer, ±9 x ±7 cells
 function ckMini(c, t) {
@@ -314,8 +329,11 @@ function ckMini(c, t) {
     const x = px + dx, z = pz + dz; if (!gin(x, py, z)) continue;
     const [sx, sy] = P(dx - ox, dz - oz); ckCell(c, gid(x, py, z), sx, sy, S, n);
   }
-  for (const s of GM.stations) { const [sx, sy] = P(gx(s.c) - px - ox, gz(s.c) - pz - oz), rr = s.r * S * (0.3 + 0.7 * ((t / 3.4 + (s.c % 7) / 7) % 1));
-    c.strokeStyle = 'rgba(255,80,60,.6)'; c.lineWidth = 1.4; c.beginPath(); c.arc(sx, sy, rr, 0, TAU); c.stroke(); c.fillStyle = '#ff4a35'; c.beginPath(); c.arc(sx, sy, 3.5, 0, TAU); c.fill(); }
+  for (const s of GM.stations) { const [sx, sy] = P(gx(s.c) - px - ox, gz(s.c) - pz - oz), rl = ckSonR(s, py);
+    ckSonReach(c, s, sx, sy, s.r * S, py);
+    if (rl > 0) { const ph = (t / 3.4 + (s.c % 7) / 7) % 1;
+      c.strokeStyle = `rgba(255,80,60,${0.6 * (1 - ph)})`; c.lineWidth = 1.4; c.beginPath(); c.arc(sx, sy, rl * S * (0.3 + 0.7 * ph), 0, TAU); c.stroke(); }
+    c.fillStyle = '#ff4a35'; c.beginPath(); c.arc(sx, sy, 3.5, 0, TAU); c.fill(); }
   cmpRoutes(c, (cc) => P(gx(cc) - px - ox, gz(cc) - pz - oz), 2); // teach.js: every h mode's route (B)
   if (GM.state === 'play' && GM.rv >= 1 && !CMP.on && !(RP.on && rpK() < rpN())) { c.strokeStyle = C_GOLD; c.lineWidth = 2.2; ckGlow(c, C_GOLD, 8); c.beginPath();
     GM.path.forEach((cc, i) => { const [sx, sy] = P(gx(cc) - px - ox, gz(cc) - pz - oz); i ? c.lineTo(sx, sy) : c.moveTo(sx, sy); }); c.stroke(); ckNoGlow(c); }
@@ -348,7 +366,7 @@ function ckBigMap(c, t) {
   }
   c.save(); c.beginPath(); c.rect(X - 6, Y - 6, pw + 12, ph + 12); c.clip();
   for (const s of GM.stations) { const sx = X + (gx(s.c) + 0.5) * S, sy = Y + (gz(s.c) + 0.5) * S;
-    c.fillStyle = 'rgba(255,60,50,.1)'; c.strokeStyle = 'rgba(255,90,80,.75)'; c.lineWidth = 1.5; c.beginPath(); c.arc(sx, sy, s.r * S, 0, TAU); c.fill(); c.stroke();
+    ckSonReach(c, s, sx, sy, s.r * S, py);
     c.fillStyle = '#ff4a35'; c.beginPath(); c.arc(sx, sy, S * 0.3, 0, TAU); c.fill(); }
   c.restore();
   cmpRoutes(c, (cc) => [X + (gx(cc) + 0.5) * S, Y + (gz(cc) + 0.5) * S], max(2.5, S * 0.2)); // teach.js (B)
@@ -369,7 +387,10 @@ function ckBigMap(c, t) {
   item((x, y) => { c.fillStyle = 'rgba(95,230,255,.14)'; c.fillRect(x - 7, y - 7, 14, 14); }, 'Expanded on other layers');
   item((x, y) => { c.strokeStyle = C_AMB; c.lineWidth = 2; c.strokeRect(x - 6, y - 6, 12, 12); }, 'Frontier (open list)');
   item((x, y) => { c.fillStyle = C_GOLD; c.fillRect(x - 9, y - 2, 18, 4); }, GM.planned ? `A* route · cost ${fmt(GM.pCost)}` : 'A* route');
-  item((x, y) => { c.strokeStyle = C_RED; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 7, 0, TAU); c.stroke(); }, 'Sonar zone (+w per cell)');
+  item((x, y) => { ckTxt(c, '▲▼', x, y, 13, C_GOLD, 'center', 800); }, 'Route climbs / dives here');
+  item((x, y) => { c.fillStyle = 'rgba(255,60,50,.45)'; c.fillRect(x - 7, y - 7, 14, 14); c.strokeStyle = 'rgba(255,90,80,.7)'; c.lineWidth = 1; c.strokeRect(x - 6.5, y - 6.5, 13, 13); }, 'Covered by sonar on this layer (+w per cell)');
+  item((x, y) => { c.save(); c.setLineDash([3, 3]); c.strokeStyle = 'rgba(255,110,95,.8)'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, 7, 0, TAU); c.stroke(); c.restore(); }, "Sonar station's reach (all layers)");
+  item((x, y) => { ckTxt(c, '▼n', x, y, 13, '#ffb0a5', 'center', 800); }, 'Station n layers below / above (▲n), after E / Q');
   item((x, y) => { c.fillStyle = 'rgba(110,230,120,.8)'; c.fillRect(x - 6, y - 2, 3, 3); c.fillRect(x, y + 2, 3, 3); c.fillRect(x + 4, y - 4, 3, 3); }, 'Kelp (+1 fuel)');
   item((x, y) => { c.fillStyle = 'rgba(70,92,100,.9)'; c.fillRect(x - 7, y - 7, 14, 14); }, 'Rock / wreck');
   item((x, y) => { c.fillStyle = '#ffd24a'; c.beginPath(); c.moveTo(x, y - 8); c.lineTo(x - 6, y + 6); c.lineTo(x + 6, y + 6); c.closePath(); c.fill(); }, 'Submarine');

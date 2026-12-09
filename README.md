@@ -127,6 +127,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - **Fuel gauge** and three **sonar warning lamps**.
 - **Minimap** (`T`, top-down, heading up): rock, kelp, sonar range, current arrows, the route, and the direction of the goal on the current layer.
 - **Tactical map** (`M`): the whole operating area, north up, with the search, the route and, in comparison mode, all four h modes' routes. `Y` overlays the h / h\* heat map.
+- **Sonar on the maps:** a station covers a ball, but the maps show one layer. Each station's reach is marked by a single dashed circle; the cells it actually covers on your layer are tinted red (over the search marks), so near the top or bottom of the ball the red patch is much smaller than the circle, and above or below it there is none. Right after you move up or down, ▼n / ▲n shows for a moment how many layers below or above you each station sits. Flying over a station is a legal way past it, and A\* often does it.
 - **Top switches and dials:** sonar weight w, h mode, show search, map and minimap, take the advised step, restart, and generate a new sea.
 - **Replay and comparison panels:** `F` replays the search one expansion at a time; `B` shows route cost, nodes expanded and time for every h mode from the current cell.
 - **Atmosphere:** sonar sweeps spread as red shells from each station. When you are detected, the porthole flashes red and beeps. Drifting particles show the current, and the hull shakes when you face into it.
