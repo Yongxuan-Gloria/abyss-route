@@ -113,7 +113,13 @@ function makeWorld(D, T, flyPts, POSES) {
   const glint = (...a) => { nth++ % THIN || glints.push(...a); };
   const solids = []; // per mesh id: arrays of 12 floats
   const props = Array.from({ length: 6 }, () => Array.from({ length: nCells }, () => []));
-  const solid = (mesh, x, y, z, sc, q, mat, seed, ts = 1, bob = 0) => { (mesh > 3 && mesh < 10 ? props[mesh - 4][cellOf(x, z)] : (solids[mesh] ||= [])).push(x, y, z, sc, q[0], q[1], q[2], q[3], mat, seed, ts, bob); };
+  // a rock or prop of size sc at (x, y, z) touches the terrain when the cleaned density is rock somewhere on a shell
+  // just outside its radius (6 axis points and 8 corners): one that does not would hover in the water.
+  // Callers draw all their random numbers first and only then test, so the random stream (and the world) is unchanged.
+  const GROUND_R = 1.0, GROUND_PAD = 0.2; // shell radius: sc x GROUND_R + GROUND_PAD metres
+  const GROUND_DIRS = [1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, .577, .577, .577, .577, .577, -.577, .577, -.577, .577, .577, -.577, -.577, -.577, .577, .577, -.577, .577, -.577, -.577, -.577, .577, -.577, -.577, -.577];
+  const grounded = (x, y, z, sc) => { if (Dw(x, y, z) > 0) return true; const r = sc * GROUND_R + GROUND_PAD; for (let i = 0; i < GROUND_DIRS.length; i += 3) if (Dw(x + GROUND_DIRS[i] * r, y + GROUND_DIRS[i + 1] * r, z + GROUND_DIRS[i + 2] * r) > 0) return true; return false; };
+  const solid = (mesh, x, y, z, sc, q, mat, seed, ts = 1, bob = 0) => { if (mesh < 10 && !grounded(x, y, z, sc)) return; (mesh > 3 && mesh < 10 ? props[mesh - 4][cellOf(x, z)] : (solids[mesh] ||= [])).push(x, y, z, sc, q[0], q[1], q[2], q[3], mat, seed, ts, bob); };
   const chunks = Array.from({ length: NCHUNK }, () => Array.from({ length: nCells }, () => []));
   const glints = [];
   const rel = (i, f, r) => { const p = POSES[i]; let fx = p[3] - p[0], fz = p[5] - p[2]; const l = hypot(fx, fz); fx /= l; fz /= l; return [p[0] + fx * f - fz * r, p[2] + fz * f + fx * r]; };
@@ -292,7 +298,7 @@ function makeWorld(D, T, flyPts, POSES) {
   // --- scattered ground rocks. (The original scene also hung "floating boulder clusters" in mid-water here; they
   // were not attached to anything and the navigation grid did not know them, so they are gone.) Every rock that is
   // big enough to reach into a navigation cell is recorded in ROCKS, and game.js markRocks() makes it solid.
-  const rock = (x, y, z, sc, q, sd) => { solid(rnd() * 4 | 0, x, y, z, sc, q, 1, sd, 1, 0); if (sc >= 0.5) ROCKS.push(x, y, z, sc * 0.9); };
+  const rock = (x, y, z, sc, q, sd) => { const m = rnd() * 4 | 0; if (!grounded(x, y, z, sc)) return; solid(m, x, y, z, sc, q, 1, sd, 1, 0); if (sc >= 0.5) ROCKS.push(x, y, z, sc * 0.9); };
   rseed(9);
   for (let i = 0; i < 2600; i++) {
     const k = pickV(); if (T.wn[k + 1] < 0.7 || hypot(T.wp[k], T.wp[k + 2]) > 170 || nearFly(T.wp[k], T.wp[k + 1], T.wp[k + 2], 6)) continue;
@@ -306,8 +312,10 @@ function makeWorld(D, T, flyPts, POSES) {
     if (hypot(x, z) > 172 || y > -3 || (ny > 0.8 && rnd() < 0.6) || nearFly(x, y, z, 3.5)) continue;
     const sc = (0.35 + 2.1 * pow(rnd(), 2.6)) * (ny > 0.8 ? 0.5 : 1), q = qRand();
     if (Dw(x - T.wn[k] * sc * 0.3, y - ny * sc * 0.3, z - T.wn[k + 2] * sc * 0.3) < -sc * 0.9) continue; // off a thin edge: it would hover
-    if (sc >= 0.6) ROCKS.push(x - T.wn[k] * sc * 0.3, y - ny * sc * 0.3, z - T.wn[k + 2] * sc * 0.3, sc * 0.9);
-    chunks[(sc > 1.15 ? 3 : 0) + (rnd() * 3 | 0)][cellOf(x, z)].push(x - T.wn[k] * sc * 0.3, y - ny * sc * 0.3, z - T.wn[k + 2] * sc * 0.3, sc, q[0], q[1], q[2], q[3], 1, rnd(), sc > 1.15 ? 0 : 96, 0);
+    const ci = (sc > 1.15 ? 3 : 0) + (rnd() * 3 | 0), sd = rnd(), cx = x - T.wn[k] * sc * 0.3, cy = y - ny * sc * 0.3, cz = z - T.wn[k + 2] * sc * 0.3;
+    if (!grounded(cx, cy, cz, sc)) continue;
+    if (sc >= 0.6) ROCKS.push(cx, cy, cz, sc * 0.9);
+    chunks[ci][cellOf(x, z)].push(cx, cy, cz, sc, q[0], q[1], q[2], q[3], 1, sd, sc > 1.15 ? 0 : 96, 0);
   }
   rseed(11);
   for (let i = 0; i < 170000; i++) { // pebbles and rubble on the sea floor
