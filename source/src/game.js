@@ -4,6 +4,11 @@
 // The world is cut into 3 m cells (4x4x4 density voxels). The submarine sits in one cell facing one of four
 // headings. Turning is free; forward / up / down move one cell, so the search graph is the 6-connected grid.
 //
+// search state = (cell, detections so far): HIT_MAX detections end the mission, so the levels are 0 .. HIT_MAX - 1.
+//   A move into a sonar cell goes one level up; a move that would reach HIT_MAX is not in the graph at all. The
+//   planner therefore never offers a route that fails at the next sonar, whatever w is (w = 0 included). Every h
+//   below ignores the level, so it is a guess about a looser problem and stays admissible and consistent.
+//
 // step cost (a -> b in direction d) = fuel(a, d, b) + w * sonar(b)
 //   fuel  = 1 base, 0.5 with the current of cell a, 2 against it; +1 when b is kelp
 //   sonar = 1 when b is covered by a sonar station (each such entry is also one "hit" in the game)
@@ -12,8 +17,10 @@
 //          None = 0 (Dijkstra)
 //          Tight = per-direction Manhattan: each axis priced at the cheapest move this sea has in that direction
 //                  (admissible and consistent; proof at hTight below)
-// h* (the true lowest cost to the goal from every cell) comes from one reverse Dijkstra from the goal.
+// h* (the true lowest cost to the goal from every cell) comes from one reverse Dijkstra from the goal over the states;
+// hStar shows the level the submarine is on now.
 
+const HIT_MAX = 3, HLV = HIT_MAX; // detections that end the mission; search levels 0 .. HLV - 1
 const GS = 3, GX0 = -42, GY0 = -53, GZ0 = -54, GNX = 40, GNY = 14, GNZ = 36, GN = GNX * GNY * GNZ;
 const GDX = [1, -1, 0, 0, 0, 0], GDY = [0, 0, 1, -1, 0, 0], GDZ = [0, 0, 0, 0, 1, -1], GOPP = [1, 0, 3, 2, 5, 4];
 const GSTEP = [1, -1, GNX, -GNX, GNX * GNY, -GNX * GNY];
@@ -115,8 +122,8 @@ function markKelp() {
 }
 
 // ---------------------------------------------------------------- search
-// preallocated: binary heap with lazy deletion (a cell can be pushed again when its g improves)
-const HCAP = GN * 7, hpK = new Float64Array(HCAP), hpV = new Int32Array(HCAP);
+// preallocated: binary heap with lazy deletion (a state can be pushed again when its g improves)
+const HCAP = GN * HLV * 7, hpK = new Float64Array(HCAP), hpV = new Int32Array(HCAP);
 let hpN = 0;
 function hpPush(k, v) {
   let i = hpN++;
@@ -139,11 +146,17 @@ const GM = {
   seed: 1, goal: 0, start: 0, pos: 0, head: 0, fuel: 0, fuelMax: 0, hits: 0, steps: 0, spent: 0, state: 'play', msg: '', msgT: 0, msgBad: 0,
   w: 3, hm: 0, showSearch: true, showRadar: true, rv: 1, rvDur: 1, rvHide: false, aimDist: 3, aimCell: -1, aimHit: 0, stations: [],
   // last plan
-  path: [], pCost: 0, pFuel: 0, pSonar: 0, pExp: 0, planned: false,
+  path: [], pCost: 0, pFuel: 0, pSonar: 0, pExp: 0, planned: false, lowFuel: false,
 };
-const sG = new Float64Array(GN), sPar = new Int32Array(GN), sStamp = new Uint32Array(GN), sState = new Uint8Array(GN), sOrd = new Int32Array(GN);
+// search states s = cell + GN x level: g, parent state, generation stamp, 1 open / 2 closed
+const qG = new Float64Array(GN * HLV), qPar = new Int32Array(GN * HLV), qStamp = new Uint32Array(GN * HLV), qState = new Uint8Array(GN * HLV);
+// the same search seen per cell, for the markers, the replay and the readouts: a cell is open once any of its states
+// is, closed (sOrd: at which expansion) once the first of its states is expanded, and sG is the best g of its states
+const sG = new Float64Array(GN), sStamp = new Uint32Array(GN), sState = new Uint8Array(GN), sOrd = new Int32Array(GN);
 let sGen = 0;
-const hStar = new Float64Array(GN);
+// true lowest cost to the goal per state (hStarK, with w) and per cell at the current level (hStar); fuelStar: the
+// least fuel per state (w = 0), which says whether the drop-off can still be reached at all
+const hStarK = new Float64Array(GN * HLV), fuelStar = new Float64Array(GN * HLV), hStar = new Float64Array(GN);
 
 const fuelCost = (a, d, b) => (gCur[a] < 0 ? 1 : gCur[a] === d ? 0.5 : gCur[a] === GOPP[d] ? 2 : 1) + (gTerr[b] === 1 ? 1 : 0);
 const stepCost = (a, d, b) => fuelCost(a, d, b) + GM.w * gSon[b];
@@ -194,65 +207,101 @@ function hAudit() {
 // A record of the search for the step-by-step replay (teach.js). aStar only writes it; nothing in the search reads
 // it. Expansion k: cell trC[k] with its g and h; the pushes it made are trNb / trNf (cell, f) from trN0[k] to
 // trN0[k + 1]; sOpenAt[c] is the expansion that first put c on the open list (-1: the start).
-const trC = new Int32Array(GN), trG = new Float64Array(GN), trH = new Float64Array(GN), trN0 = new Int32Array(GN + 1);
-const trNb = new Int32Array(GN * 6), trNf = new Float64Array(GN * 6), sOpenAt = new Int32Array(GN);
+const trC = new Int32Array(GN * HLV), trG = new Float64Array(GN * HLV), trH = new Float64Array(GN * HLV), trN0 = new Int32Array(GN * HLV + 1);
+const trNb = new Int32Array(GN * HLV * 6), trNf = new Float64Array(GN * HLV * 6), sOpenAt = new Int32Array(GN);
 
-// A* from `from` to GM.goal. Fills GM.path / pCost / pFuel / pSonar / pExp and the search marks
-// (sState: 1 open, 2 closed, valid where sStamp === sGen).
+// A* from `from` (with GM.hits detections already) to GM.goal. Fills GM.path / pCost / pFuel / pSonar / pExp and
+// the per-cell search marks (sState: 1 open, 2 closed, valid where sStamp === sGen).
 function aStar(from) {
-  sGen++; hpN = 0; let exp = 0, nn = 0;
-  const goal = GM.goal;
-  sG[from] = 0; sPar[from] = -1; sStamp[from] = sGen; sState[from] = 1; sOpenAt[from] = -1; trN0[0] = 0;
-  hpPush(hOf(from), from);
-  let found = false;
+  sGen++; hpN = 0; let exp = 0, nn = 0, found = -1;
+  const goal = GM.goal, s0 = from + GN * min(GM.hits, HLV - 1);
+  qG[s0] = 0; qPar[s0] = -1; qStamp[s0] = sGen; qState[s0] = 1;
+  sG[from] = 0; sStamp[from] = sGen; sState[from] = 1; sOpenAt[from] = -1; trN0[0] = 0;
+  hpPush(hOf(from), s0);
   while (hpN) {
-    const c = hpPop();
-    if (sState[c] === 2) continue; // stale entry
-    sState[c] = 2; sOrd[c] = exp++;
-    trC[exp - 1] = c; trG[exp - 1] = sG[c]; trH[exp - 1] = hOf(c); trN0[exp - 1] = trN0[exp] = nn; // (record)
-    if (c === goal) { found = true; break; }
-    const gc = sG[c];
+    const s = hpPop();
+    if (qState[s] === 2) continue; // stale entry
+    const c = s % GN, k = (s / GN) | 0;
+    if (dominated(c, k, qG[s])) { qState[s] = 2; continue; } // reached since with fewer detections, as cheaply
+    qState[s] = 2;
+    if (sState[c] !== 2) { sState[c] = 2; sOrd[c] = exp; }
+    exp++;
+    trC[exp - 1] = c; trG[exp - 1] = qG[s]; trH[exp - 1] = hOf(c); trN0[exp - 1] = trN0[exp] = nn; // (record)
+    if (c === goal) { found = s; break; }
+    const gc = qG[s];
     for (let d = 0; d < 6; d++) {
       const b = gCan(c, d); if (b < 0) continue;
-      const ng = gc + stepCost(c, d, b);
+      const kb = k + gSon[b]; if (kb >= HLV) continue; // the detection that ends the mission: not a move A* plans
+      const t = b + GN * kb, ng = gc + stepCost(c, d, b);
+      if (qStamp[t] !== sGen) { qStamp[t] = sGen; qState[t] = 0; qG[t] = Infinity; }
       if (sStamp[b] !== sGen) { sStamp[b] = sGen; sState[b] = 0; sG[b] = Infinity; sOpenAt[b] = exp - 1; }
-      if (sState[b] === 2) continue; // closed: not reopened (an overestimating h can therefore miss the best route)
-      if (ng < sG[b] - 1e-9) {
-        sG[b] = ng; sPar[b] = c; sState[b] = 1;
+      if (qState[t] === 2) continue; // closed: not reopened (an overestimating h can therefore miss the best route)
+      if (ng < qG[t] - 1e-9 && !dominated(b, kb, ng)) {
+        qG[t] = ng; qPar[t] = s; qState[t] = 1;
+        if (ng < sG[b]) sG[b] = ng;
+        if (sState[b] === 0) sState[b] = 1;
         const h = hOf(b);
-        hpPush(ng + h + h * 1e-6, b); // ties: prefer the cell nearer the goal
+        hpPush(ng + h + h * 1e-6, t); // ties: prefer the state nearer the goal
         trNb[nn] = b; trNf[nn++] = ng + h; trN0[exp] = nn; // (record)
       }
     }
   }
-  GM.pExp = exp; GM.planned = found; GM.path = [];
+  GM.pExp = exp; GM.planned = found >= 0; GM.path = [];
   GM.pCost = GM.pFuel = GM.pSonar = 0;
-  if (!found) return;
-  for (let c = goal; c >= 0; c = sPar[c]) GM.path.push(c);
+  if (found < 0) return;
+  for (let s = found; s >= 0; s = qPar[s]) GM.path.push(s % GN);
   GM.path.reverse();
   for (let i = 1; i < GM.path.length; i++) {
     const a = GM.path[i - 1], b = GM.path[i], d = dirOf(a, b);
     GM.pFuel += fuelCost(a, d, b); GM.pSonar += gSon[b];
   }
-  GM.pCost = sG[goal];
+  GM.pCost = qG[found];
+}
+// (c, k) with cost g is never needed when the same cell is already reached with fewer detections for no more cost:
+// every route on from (c, k) is open to (c, j < k) too, at the same cost, so dropping (c, k) loses nothing
+function dominated(c, k, g) {
+  for (let j = 0; j < k; j++) { const s = c + GN * j; if (qStamp[s] === sGen && qG[s] <= g + 1e-9) return true; }
+  return false;
 }
 const dirOf = (a, b) => { const s = b - a; for (let d = 0; d < 6; d++) if (GSTEP[d] === s) return d; return -1; };
 
-// true lowest cost from every cell to the goal: Dijkstra from the goal over reversed edges
-function trueCosts() {
-  hStar.fill(Infinity); hpN = 0;
-  const done = new Uint8Array(GN);
-  hStar[GM.goal] = 0; hpPush(0, GM.goal);
+// The pilot's plan: A* with the chosen h and w. If that route needs more fuel than is left while a cheaper one would
+// still get there, plan the least-fuel route instead (w = 0 with Safe, which is admissible for fuel alone), so the
+// advice never leads into running dry when a way through exists.
+function plan() {
+  aStar(GM.pos);
+  const was = GM.lowFuel; GM.lowFuel = false;
+  if (!GM.planned || GM.pFuel <= GM.fuel + 1e-9 || fuelStar[GM.pos + GN * min(GM.hits, HLV - 1)] > GM.fuel + 1e-9) return;
+  const w0 = GM.w, hm0 = GM.hm; GM.w = 0; GM.hm = 0; aStar(GM.pos); GM.w = w0; GM.hm = hm0;
+  GM.pCost = GM.pFuel + GM.w * GM.pSonar; GM.lowFuel = true;
+  if (!was) say2(`Low fuel: the best route needs more than ${fmt(GM.fuel)}. Following the least-fuel route instead.`, 1);
+}
+
+// lowest cost from every state to the goal, into out: Dijkstra from the goal states over reversed moves, with sonar
+// weight wt. A move a -> b raises the level by gSon[b], so the state before (b, kb) is (a, kb - gSon[b]). free:
+// detections never end the mission (one level), the plain lowest cost.
+const tcDone = new Uint8Array(GN * HLV);
+function costsTo(out, wt, free) {
+  out.fill(Infinity); tcDone.fill(0); hpN = 0;
+  for (let k = 0; k < (free ? 1 : HLV); k++) { out[GM.goal + GN * k] = 0; hpPush(0, GM.goal + GN * k); }
   while (hpN) {
-    const b = hpPop(); if (done[b]) continue; done[b] = 1;
+    const t = hpPop(); if (tcDone[t]) continue; tcDone[t] = 1;
+    const b = t % GN, kb = (t / GN) | 0, ka = free ? 0 : kb - gSon[b];
+    if (ka < 0) continue; // a sonar cell at level 0 cannot be entered from anywhere
     for (let d = 0; d < 6; d++) {
       const a = gCan(b, d); if (a < 0) continue; // a is next to b; the move a -> b goes in direction GOPP[d]
-      const nd = hStar[b] + stepCost(a, GOPP[d], b);
-      if (nd < hStar[a] - 1e-9) { hStar[a] = nd; hpPush(nd, a); }
+      const s = a + GN * ka, nd = out[t] + fuelCost(a, GOPP[d], b) + wt * gSon[b];
+      if (nd < out[s] - 1e-9) { out[s] = nd; hpPush(nd, s); }
     }
   }
-  tightPrep(); hAudit(); // (both depend on the sea and w, like h*)
 }
+// h* per state for this sea and w, the least fuel per state, then the per-cell view at the current level
+function trueCosts() {
+  costsTo(hStarK, GM.w, false); costsTo(fuelStar, 0, false);
+  tightPrep(); hStarSync(); // (tightPrep and the audit depend on the sea and w, like h*)
+}
+// hStar = h* at the level the submarine is on (called again after each detection), then the h audit against it
+function hStarSync() { hStar.set(hStarK.subarray(GN * min(GM.hits, HLV - 1), GN * (min(GM.hits, HLV - 1) + 1))); hAudit(); }
 
 // ---------------------------------------------------------------- a new sea: goal, start, currents, sonar
 let gR = 1;
@@ -275,14 +324,20 @@ function los(a, b) {
   }
   return true;
 }
-function newSea(seed, keepLayout) {
-  GM.seed = seed; gR = seed * 7919 + 17;
+function newSea(seed) {
+  GM.seed = seed; gR = seed * 7919 + 17; GM.hits = 0;
   GM.goal = nearestWater(...GOALS[seed === 1 ? 0 : gri(GOALS.length)]);
   // start: a water cell in the main body, far from the goal, not too near the surface
   let start = -1;
   for (let t = 0; t < 4000; t++) {
     const c = gri(GN); if (!gComp[c] || gy(c) > GNY - 3) continue;
     if (manh(c, GM.goal) >= 34 - t / 200) { start = c; break; }
+  }
+  // (no luck: the main-body cell farthest from the goal, preferring cells away from the surface)
+  if (start < 0) for (let c = 0, bd = -1; c < GN; c++) {
+    if (!gComp[c]) continue;
+    const d = manh(c, GM.goal) + (gy(c) > GNY - 3 ? -GN : 0);
+    if (d > bd) { bd = d; start = c; }
   }
   GM.start = start;
   // currents: a few horizontal streams (bands crossing the whole area) and one rising column
@@ -322,21 +377,22 @@ function newSea(seed, keepLayout) {
     k++;
   }
   gSon[start] = gSon[GM.goal] = 0;
-  // fuel: half as much again as the cheapest-fuel route, plus a little
-  { const w1 = GM.w; GM.w = 0; trueCosts(); const f = hStar[start]; GM.w = w1; GM.fuelMax = Math.ceil(f * 1.5 + 4); }
-  if (!keepLayout) GM.head = 0;
+  // fuel: half as much again as the cheapest-fuel route, plus a little; never less than the least fuel that gets
+  // there without a third detection, plus the same little
+  costsTo(hStarK, 0, true); const f = hStarK[start]; costsTo(fuelStar, 0, false);
+  GM.fuelMax = Math.ceil(max(f * 1.5, fuelStar[start]) + 4);
   restart();
 }
 function restart() {
   GM.pos = GM.start; GM.fuel = GM.fuelMax; GM.hits = 0; GM.steps = 0; GM.spent = 0; GM.state = 'play';
   // face the way the route leaves
-  trueCosts(); aStar(GM.pos);
+  GM.lowFuel = false; trueCosts(); plan();
   GM.head = 0;
   if (GM.path.length > 1) { const d = dirOf(GM.path[0], GM.path[1]); const h = HDIR.indexOf(d); if (h >= 0) GM.head = h; }
   say2(`New mission: deliver the cargo to ${goalName()}. Fuel ${GM.fuelMax}.`, 0);
   gAnimSnap(); gDirty = 3; reveal(1.8, true);
 }
-function replan(dur = 0.45, hide = false) { aStar(GM.pos); gDirty |= 1; reveal(dur, hide); }
+function replan(dur = 0.45, hide = false) { plan(); gDirty |= 1; reveal(dur, hide); }
 // the search grows out from the submarine over `dur` seconds (expansion order), then the route appears
 function reveal(dur, hide) { GM.rv = 0; GM.rvDur = dur; GM.rvHide = hide; }
 const GOAL_NAMES = ['the shipwreck', "the wreck's stern", 'the whale-tail statue', 'the pillar window', 'the great arch'];
@@ -364,7 +420,10 @@ function act(a) {
   if (GM.state !== 'play') { if (a) say2('Mission over: press R to restart or N for a new sea.', 1); return; }
   if (actQ.length < 2) actQ.push(a);
 }
+// The advice is read from the state after the actions already started, so it waits until nothing is queued; then
+// the whole step (a turn and its move, or two turns) fits in the queue and nothing is dropped.
 function autoStep() {
+  if (actQ.length) return;
   const a = advice(); if (!a) return;
   if (a === 'F' || a === 'U' || a === 'D') act(a);
   else if (a === 'L' || a === 'R') { act(a); act('F'); }
@@ -392,21 +451,26 @@ function startAction(a) {
   sfx(against ? 'slog' : 'move');
   if (gSon[b]) {
     GM.hits++; AN.flash = 1; sfx('ping');
+    if (GM.hits < HIT_MAX) hStarSync(); // h* from here is now on the next level
     say2(GM.hits >= 3 ? 'Caught by sonar a third time: exposed!' : `Caught by sonar! (${GM.hits}/3)`, 1);
   } else if (gTerr[b] === 1) say2('Through the kelp forest: +1 fuel.', 0);
   else if (against) say2('Against the current: this move costs 2 fuel.', 0);
   else if (f < 1) say2('Riding the current: only 0.5 fuel.', 0);
   if (GM.pos === GM.goal) { GM.state = 'win'; say2(`Cargo delivered! ${GM.steps} moves, total cost ${fmt(GM.spent)}.`, 0); sfx('win'); }
-  else if (GM.hits >= 3) { GM.state = 'lose'; GM.why = 'Caught by sonar 3 times'; sfx('lose'); }
+  else if (GM.hits >= HIT_MAX) { GM.state = 'lose'; GM.why = 'Caught by sonar 3 times'; sfx('lose'); }
   else checkStranded();
   replan();
 }
-// out of fuel for every possible move
+// out of fuel for every possible move, or the drop-off out of reach: even the least-fuel way there that avoids a
+// third detection (fuelStar) needs more fuel than is left, or there is no such way at all
 function checkStranded() {
   if (GM.state !== 'play') return;
   let ok = false;
   for (let d = 0; d < 6; d++) { const b = gCan(GM.pos, d); if (b >= 0 && fuelCost(GM.pos, d, b) <= GM.fuel + 1e-9) ok = true; }
-  if (!ok) { GM.state = 'lose'; GM.why = 'Out of fuel'; say2('Out of fuel: the submarine cannot move.', 1); sfx('lose'); }
+  if (!ok) { GM.state = 'lose'; GM.why = 'Out of fuel'; say2('Out of fuel: the submarine cannot move.', 1); sfx('lose'); return; }
+  const need = fuelStar[GM.pos + GN * min(GM.hits, HLV - 1)];
+  if (need === Infinity) { GM.state = 'lose'; GM.why = 'Every way to the drop-off passes sonar a third time'; say2('No way left to the drop-off without a third detection.', 1); sfx('lose'); }
+  else if (need > GM.fuel + 1e-9) { GM.state = 'lose'; GM.why = `Not enough fuel to reach the drop-off (${fmt(need)} needed, ${fmt(GM.fuel)} left)`; say2(`The drop-off is out of reach: it needs at least ${fmt(need)} fuel, ${fmt(GM.fuel)} left.`, 1); sfx('lose'); }
 }
 const fmt = (v) => (v === Infinity ? '∞' : Math.abs(v - Math.round(v)) < 1e-6 ? String(Math.round(v)) : v.toFixed(1));
 const ease = (t) => t * t * (3 - 2 * t);
