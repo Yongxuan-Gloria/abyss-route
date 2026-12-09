@@ -10,6 +10,8 @@ The game turns the main lesson of A\* into something you can see: **the heuristi
 
 ![Cockpit view with the golden A* route outside the porthole](screenshots/cockpit.png)
 
+<!-- Screenshots to add: screenshots/replay.png (F replay), screenshots/compare.png (B comparison), screenshots/creatures.png (turtle, clownfish, seahorse, octopus), screenshots/effects.png (Shift 1-7 on vs. off) -->
+
 ---
 
 ## What the game demonstrates
@@ -21,6 +23,8 @@ The game turns the main lesson of A\* into something you can see: **the heuristi
 | Admissible heuristic → optimal route | **Safe** mode: route cost always equals h\* |
 | Overestimating heuristic → suboptimal route | **Bold** mode: fewer nodes, but a more expensive route, flagged on screen |
 | h = 0 is Dijkstra | **None** mode: same optimal route, the most nodes expanded |
+| A better admissible h prunes more | **Tight** mode: same optimal route as Safe, about 24% fewer nodes |
+| How A\* grows its frontier | **Replay** (`F`) steps through the search one expansion at a time |
 | The cost function shapes the route | The **sonar weight** dial trades fuel against detection risk |
 
 ---
@@ -31,15 +35,18 @@ Measured on sea #1 with sonar weight w = 3:
 
 | Heuristic | h | Route cost | Nodes expanded | Outcome |
 |---|---|---|---|---|
-| **Safe** | 0.5 × Manhattan | **34** (= h\*) | ~3,300 | Optimal; the autopilot delivers in 35 steps |
-| **Bold** | 2 × Manhattan | 36 | **36** | 2 above optimal; flagged as an overestimate |
-| **None** (Dijkstra) | 0 | **34** | ~5,300 | Optimal, with the most work |
+| **Safe** | 0.5 × Manhattan | **36.5** (= h\*) | 3,506 | Optimal; 37 moves |
+| **Tight** | per-axis Manhattan × cheapest step | **36.5** | 2,676 | Optimal, with 24% fewer nodes than Safe |
+| **Bold** | 2 × Manhattan | 42 | **159** | 5.5 above optimal; flagged as an overestimate |
+| **None** (Dijkstra) | 0 | **36.5** | 5,196 | Optimal, with the most work |
+
+Press `B` in the game to see this table for the current sea and w, with all four routes drawn on the maps.
 
 **What this shows**
 
-- **Safe and None find the same optimal route,** but Safe expands about 40% fewer nodes. A\* never does more work than Dijkstra.
-- **Bold is fast but wrong.** By overestimating, it expands only 36 nodes but returns a route 2 units more expensive. An overestimate buys speed at the cost of the guarantee.
-- **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. A tighter admissible heuristic would prune more.
+- **Safe, Tight and None find the same optimal route,** but Safe expands about 33% fewer nodes than None, and Tight about 49% fewer. A\* with a consistent heuristic never does more work than Dijkstra.
+- **Bold is fast but wrong.** By overestimating, it expands only 159 nodes but returns a route 5.5 units more expensive. An overestimate buys speed at the cost of the guarantee.
+- **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. **Tight** shows what a better admissible estimate buys: each axis is priced at the cheapest move this sea allows in that direction (0.5 only where a current helps), so h is closer to h\* and A\* prunes more.
 
 **The cost function matters too.** With w = 0, sonar costs nothing, so the route cuts straight through 7 sonar cells and following it fails after 3 detections. Raising w makes A\* steer around the sonar.
 
@@ -58,8 +65,10 @@ We love games and were drawn to the idea of exploring the deep sea. A submarine 
 ## How we verified it
 
 - **True cost h\*:** one Dijkstra run from the goal over reversed edges gives the exact lowest cost from every cell. The game compares h against h\* at every cell and flags any overestimate in red.
-- **Optimality check:** in Safe and None modes, the route cost equals h\* at the start cell (34 on sea #1).
+- **Optimality check:** in Safe, Tight and None modes, the route cost equals h\* at the start cell (36.5 on sea #1).
 - **Admissibility of Safe:** every move costs at least 0.5 fuel and changes the Manhattan distance by at most 1, so 0.5 × Manhattan can never exceed the true cost, and it never drops by more than a step costs. It is both admissible and consistent.
+- **Admissibility of Tight:** a move along one axis changes only that axis's distance, by 1, and costs at least the cheapest move in that direction, so the sum over the axes can never exceed the true cost. It is also consistent. After every new sea or change of w, the game checks h ≤ h\* at every cell for Safe and Tight; a failure raises an alarm in the cockpit.
+- **Decoration stays out of the search:** the fish, jellyfish, turtles, seahorses, octopuses and the companion fish are not in the navigation grid. They only read the grid to keep clear of rock, so routes, costs and node counts do not depend on them.
 - **Visible failure in Bold:** closed nodes are never reopened, so Bold's suboptimal routes show up instead of being silently repaired.
 
 ---
@@ -89,6 +98,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 | **Step cost** | `fuel(a → b) + w × [b is covered by sonar]`, with sonar weight w set from 0 to 8 by a dial |
 | **h: Safe** | `0.5 × Manhattan distance`. Never overestimates, so A\* returns an optimal route. |
 | **h: Bold** | `2 × Manhattan distance`. Can overestimate, so A\* expands far fewer nodes but may return a suboptimal route. |
+| **h: Tight** | `Σ |Δaxis| × cheapest step on that axis`. Admissible and consistent, and closer to h\* than Safe. |
 | **h: None** | `h = 0`, which turns A\* into Dijkstra and expands the most nodes. |
 | **h\*** | Exact lowest cost to the goal from every cell, from a reverse Dijkstra run. Used to flag overestimates. |
 
@@ -121,12 +131,35 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 | `↑` / `W` | Forward one cell |
 | `E` / `Q` | Up / down one cell |
 | `Space` | Take the advised step |
-| `1` `2` `3` | h mode: Safe / Bold / None |
+| `1` `2` `3` `4` | h mode: Safe / Bold / None / Tight |
 | `[` `]` | Lower / raise the sonar weight w |
-| `G` / `T` | Show search / radar |
+| `F` | Replay the search step by step |
+| `K` / `,` `.` / `<` `>` / `L` | Replay: play or pause / one step back or forward / to the start or end / speed 1×, 4×, 16× |
+| `B` | Compare the h modes (table and routes) |
+| `Y` | h / h\* heat map on the maps |
+| `Z` | Demo: A\* autopilot (any key gives control back) |
+| `J` | Companion fish: lead along the route / swim beside |
+| `Shift` + `1`–`7` | Simulated ray-traced effects on / off (see below) |
+| `G` / `M` / `T` | Show search / tactical map / minimap |
 | `R` / `N` | Restart / new sea |
 | Drag the porthole, mouse wheel, `C` | Look around, set the crosshair distance, re-centre the view |
-| `M` / `P` / `Esc` | Mute / performance stats / menu |
+| `V` / `P` / `H` / `Esc` | Sound / performance stats / key list / menu |
+
+### Lighting effects
+
+Seven screen-space effects imitate ray tracing. Each one is toggled with `Shift` + its number; `P` shows the frame time and which effects are on. The detail level decides which start on: all seven on High; 1, 2, 3, 4 and 6 on Medium; 3 and 4 on Low.
+
+| # | Effect | How it is approximated |
+|---|---|---|
+| 1 | Reflections | Screen-space ray march on the underside of the sea surface |
+| 2 | Ambient occlusion | 10 samples of the depth buffer around each pixel |
+| 3 | Soft shadows | Headlight shadows traced through the scene's distance field |
+| 4 | Jellyfish refraction | The water behind each bell is bent and tinted |
+| 5 | Light shafts | The headlight beam is blocked where rock lies between it and the eye |
+| 6 | Bounce light | 4 screen-space samples of nearby lit surfaces, only inside the beam |
+| 7 | Glowing creatures | Up to 16 jellyfish, anemones and the companion fish light the scene around them |
+
+Measured on a laptop GPU at 1278 × 656 with full draw distance: 19.5 ms per frame with all effects off and 20.8 ms with all on. The most expensive effects are 6 (+0.45 ms) and 7 (+0.55 ms). Dynamic resolution holds 60 fps in normal play.
 
 ---
 
@@ -147,7 +180,14 @@ npm run build:readable   # unminified, easier to debug
 | `cockpit.js` | Cockpit drawn with Canvas 2D: porthole, gauges, green screen, radar, top controls and mouse input |
 | `shaders.js` | Scene shaders, plus the headlight lighting (`spot`) and the sprite shader for game markers (`W_GAME`) |
 | `main.js` | Renderer, with the navigation grid, marker pass, submarine camera and keyboard controls wired in |
+| `teach.js` | Teaching tools: step-by-step replay of the search, the h-mode comparison, the h / h\* heat map |
+| `demo.js` | Demo autopilot and the frame-rate guard, which drops the detail level if the frame rate stays low |
+| `creatures.js` | Shared creature framework (levels of detail, culling, clearance from rock) and the fish, jellyfish and mantas |
+| `friends.js` | The companion fish, turtles, clownfish and anemones, seahorses and octopuses |
+| `rtfx.js` | Switches and per-frame data for the seven lighting effects (the effects themselves are in the post pass in `shaders.js`) |
 | `world.js`, `math.js`, `audio.js`, `quality.js` | The original scene's world generation, math helpers, ambient sound and detail levels |
+
+Every tuning value is a commented constant at the top of its file.
 
 ---
 
