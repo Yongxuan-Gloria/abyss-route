@@ -708,3 +708,201 @@ const ANEM = crSpecies('anemone', ANMAX, meshAnemone, { vs: 'vsAnem', fs: 'fsAne
   },
   step() { for (let k = 0; k < ANM.n; k++) crPut(ANEM, k, ANM.P[k * 3], ANM.P[k * 3 + 1] + ANM.R[k] * 0.3, ANM.P[k * 3 + 2], ANM.R[k]); },
 });
+
+// ================================================================ seahorses
+// On the kelp, a little way up from the holdfast, seahorses hang on with their tails coiled round a stem. They sway
+// with the water, turn their heads to watch the submarine, and their dorsal and pectoral fins flutter.
+// ---------------------------------------------------------------- tuning
+const SEA_N = [14, 10, 6][LV];   // seahorses per quality level (High, Medium, Low)
+const SEA_SIZE = [0.9, 1.15];    // scale on the model (~0.3 m tall)
+const SEA_GRIP = [0.35, 0.7];    // where the tail grips the stem: metres above the holdfast
+const SEA_LOOK = 6;              // metres: closer than this they turn their heads to the submarine
+const SEA_FLUTTER = 38;          // dorsal fin flutter (rad/s)
+const SEA_EDGE = 0.07;           // the stem is a ribbon ~0.17 m wide: the tail grips its edge, this far from its middle (m)
+const SEA_COIL = 0.024;          // radius of the tail's coil round the edge (m)
+
+const SHMAX = 14;
+const SH = { P: new Float64Array(SHMAX * 3), Y: new Float64Array(SHMAX * 3), spin: new Float64Array(SHMAX), sz: new Float64Array(SHMAX),
+  seed: new Float64Array(SHMAX), look: new Float64Array(SHMAX), n: 0 };
+CR_INIT.push(() => {
+  rseed(750); const n = KELPSTEM.length / 10, used = new Set();
+  for (let tr = 0; tr < 4000 && SH.n < SEA_N; tr++) {
+    const c = rnd() * n | 0; if (used.has(c)) continue;
+    const o = c * 10, x = KELPSTEM[o], y = KELPSTEM[o + 1], z = KELPSTEM[o + 2], ph = KELPSTEM[o + 4], sr = KELPSTEM[o + 5];
+    // only where the submarine can go (the game grid, a little beyond)
+    if (x < GX0 - 6 || x > GX0 + GNX * GS + 6 || z < GZ0 - 6 || z > GZ0 + GNZ * GS + 6 || y < GY0) continue;
+    // stem 0 as world.js draws it near the holdfast: from stem(0, 0), a ribbon leaning 0.1 rad along its yaw
+    const a = ph, bx = x + cos(a) * sr, bz = z + sin(a) * sr, yaw = a + PI / 2, h = rr(SEA_GRIP[0], SEA_GRIP[1]);
+    const dx = sin(0.1) * cos(yaw), dy = cos(0.1), dz = sin(0.1) * sin(yaw);
+    // the ribbon's width runs along (-sin yaw, 0, cos yaw); the seahorse's sides face along it, its belly out from the
+    // face; its tail grips one of the two edges
+    const wx = -sin(yaw), wz = cos(yaw), edge = rnd() < 0.5 ? SEA_EDGE : -SEA_EDGE;
+    const px = bx + dx * h + wx * edge, py = y + dy * h, pz = bz + dz * h + wz * edge;
+    // the model's x axis (its tail's coil width) along the ribbon's width: spin round Y = d
+    const X0l = hypot(dy, -dx) || 1; // X0 = cross(Y, (0, 0, 1)) = (dy, -dx, 0), as the vertex shader has it
+    const ax = dy / X0l, ay = -dx / X0l, az = 0, zx = ay * dz - az * dy, zy = az * dx - ax * dz, zz = ax * dy - ay * dx; // Z0 = X0 x Y
+    let spin = atan2(wx * zx + wz * zz, wx * ax + wz * az); if (rnd() < 0.5) spin += PI; // on either face of the ribbon
+    // room for the body (it stands out ~0.15 m from the stem)
+    const fx = cos(spin) * zx - sin(spin) * ax, fz = cos(spin) * zz - sin(spin) * az;
+    if (crClear(px + fx * 0.15, py + 0.15, pz + fz * 0.15) < 0.1 || crClear(px, py, pz) < 0.05) continue;
+    used.add(c); const k = SH.n++;
+    SH.P.set([px, py, pz], k * 3); SH.Y.set([dx, dy, dz], k * 3); SH.spin[k] = spin; SH.sz[k] = rr(SEA_SIZE[0], SEA_SIZE[1]); SH.seed[k] = rnd();
+  }
+});
+
+// ---------------------------------------------------------------- seahorse mesh
+// In metres (~0.3 m tall), y up the stem, the stem's ribbon across x, the belly towards +z. The spine runs from the
+// tail tip (coiled round the stem at the origin) up the free tail, the belly and chest to the neck; the head sits on
+// it at an angle with its tube snout. aux: 0.1 + 0.25 s along the spine (s 0 tail tip .. 1 neck), 0.4 head, 0.5
+// pectoral fins, 0.6 dorsal fin, 0.9 eyes.
+// Levels: [spine rings, ring sides, head rings, snout rings, eye rings (0: painted), fins (0 none, 1 dorsal, 2 all)]
+const SEA_LODS = [[72, 10, 9, 8, 3, 2], [36, 7, 6, 4, 2, 2], [18, 5, 4, 2, 0, 1], [9, 4, 3, 1, 0, 0]];
+// the spine: s 0..0.42 coils round the stem's edge (1.1 turns, rising a little, ending on the +z face), then the free tail
+// rises out from the stem to the trunk, the belly bulges forward (+z), the chest and the neck curve back
+const SEA_SPINE = [[0.015, 0.024], [0.05, 0.055], [0.1, 0.085], [0.15, 0.1], [0.2, 0.1], [0.24, 0.085], [0.262, 0.09]]; // [y, z]
+function seaSpine(s) {
+  if (s <= 0.42) {
+    const q = s / 0.42, th = PI / 2 - (1 - q) * 1.1 * TAU;
+    return [SEA_COIL * cos(th), -0.035 + 0.05 * q, SEA_COIL * sin(th)];
+  }
+  // a Catmull-Rom curve through SEA_SPINE
+  const q = (s - 0.42) / 0.58 * (SEA_SPINE.length - 1), i = min(SEA_SPINE.length - 2, floor(q)), f = q - i;
+  const a = SEA_SPINE[max(0, i - 1)], b = SEA_SPINE[i], c = SEA_SPINE[i + 1], d = SEA_SPINE[min(SEA_SPINE.length - 1, i + 2)];
+  const cr = (k) => 0.5 * (2 * b[k] + (-a[k] + c[k]) * f + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * f * f + (-a[k] + 3 * b[k] - 3 * c[k] + d[k]) * f * f * f);
+  return [0, cr(0), cr(1)];
+}
+// spine radius: thin tail, deep belly, slim neck; and the plates: each ring of the trunk and tail a raised band
+const seaRad = (s) => s < 0.42 ? 0.0045 + 0.004 * s / 0.42 : s < 0.62 ? mix(0.0085, 0.017, ss01((s - 0.42) / 0.2)) : s < 0.86 ? mix(0.017, 0.026, sin(PI * (s - 0.62) / 0.3)) + 0.004 : mix(0.02, 0.013, ss01((s - 0.86) / 0.14));
+function meshSeahorse(lv) {
+  const [NS, SD, HR, NR, ER, FN] = SEA_LODS[lv], m = new Mesh();
+  const qd = (a, b, c, d, r) => { // a quad facing away from r
+    const P = m.p, o = a * 3, ux = P[b * 3] - P[o], uy = P[b * 3 + 1] - P[o + 1], uz = P[b * 3 + 2] - P[o + 2], vx = P[c * 3] - P[o], vy = P[c * 3 + 1] - P[o + 1], vz = P[c * 3 + 2] - P[o + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx * (P[o] - r[0]) + ny * (P[o + 1] - r[1]) + nz * (P[o + 2] - r[2]) >= 0) m.quad(a, b, c, d); else m.quad(a, d, c, b);
+  };
+  // spine tube, its frame carried along (rotation-minimising), its section a rounded square (the ridges)
+  let ux = 0, uy = 0, uz = 1, prev = null, pc = null;
+  for (let j = 0; j <= NS; j++) {
+    const s = j / NS, c = seaSpine(s), c2 = seaSpine(min(1, s + 0.002)), c1 = seaSpine(max(0, s - 0.002));
+    let tx = c2[0] - c1[0], ty = c2[1] - c1[1], tz = c2[2] - c1[2]; const tl = hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+    let sx = uy * tz - uz * ty, sy = uz * tx - ux * tz, sz = ux * ty - uy * tx; const sl = hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
+    ux = ty * sz - tz * sy; uy = tz * sx - tx * sz; uz = tx * sy - ty * sx;
+    const nring = s < 0.42 ? 40 : 30, band = lv < 2 ? 1 + 0.12 * pow(abs(cos(PI * s * nring)), 6) : 1;
+    const r = seaRad(s) * band * (j === 0 ? 0.3 : 1), deep = s > 0.62 && s < 0.9 ? 1.25 : 1, cur = [];
+    for (let k = 0; k < SD; k++) {
+      const a = k / SD * TAU, ca = cos(a), sa = sin(a), sq = 1 + (lv < 2 ? 0.1 * cos(4 * a) : 0);
+      cur.push(m.v(c[0] + (sx * ca + ux * sa * deep) * r * sq, c[1] + (sy * ca + uy * sa * deep) * r * sq, c[2] + (sz * ca + uz * sa * deep) * r * sq, 0.1 + 0.25 * s));
+    }
+    if (prev) for (let k = 0; k < SD; k++) qd(prev[k], cur[k], cur[(k + 1) % SD], prev[(k + 1) % SD], pc);
+    prev = cur; pc = c;
+  }
+  // head: an ellipsoid set forward on the neck, crowned (coronet); the tube snout, flared at the mouth
+  const N = seaSpine(1), hc = [0, N[1] + 0.012, N[2] + 0.018], hr = [0.015, 0.02, 0.026];
+  { const rings = [];
+    for (let j = 0; j <= HR; j++) { const th = j / HR * PI, r = []; for (let k = 0; k < HR * 2; k++) { const a = k / (HR * 2) * TAU;
+      const cro = lv < 2 ? 0.25 * ss01((cos(th) - 0.6) / 0.4) * ss01((-sin(a) - 0.2) / 0.8) : 0; // the coronet
+      r.push(m.v(hc[0] + sin(th) * cos(a) * hr[0], hc[1] + cos(th) * hr[1] * (1 + cro), hc[2] + sin(th) * sin(a) * hr[2] * (1 - 0.2 * cos(th)), 0.4)); } rings.push(r); }
+    for (let j = 0; j < HR; j++) for (let k = 0; k < HR * 2; k++) { const k2 = (k + 1) % (HR * 2); qd(rings[j][k], rings[j + 1][k], rings[j + 1][k2], rings[j][k2], hc); }
+  }
+  { const S = 6 + (lv < 2 ? 2 : 0) - (lv > 2 ? 3 : 0), a0 = [0, hc[1] - 0.004, hc[2] + 0.018], a1 = [0, hc[1] - 0.012, hc[2] + 0.068], rings = [];
+    for (let j = 0; j <= NR; j++) { const f = j / NR, cx = mix(a0[0], a1[0], f), cy = mix(a0[1], a1[1], f), cz = mix(a0[2], a1[2], f), rad = mix(0.0075, 0.0045, f) + 0.0028 * ss01((f - 0.8) / 0.2), r = [];
+      for (let k = 0; k < S; k++) { const a = k / S * TAU; r.push(m.v(cx + cos(a) * rad, cy + sin(a) * rad * 1.15, cz, 0.4)); } rings.push([r, [cx, cy, cz - 0.01]]); }
+    for (let j = 0; j < NR; j++) for (let k = 0; k < S; k++) { const k2 = (k + 1) % S; qd(rings[j][0][k], rings[j + 1][0][k], rings[j + 1][0][k2], rings[j][0][k2], rings[j][1]); }
+    const e = rings[NR][0], ctr = m.v(a1[0], a1[1], a1[2] + 0.001, 0.4); for (let k = 0; k < S; k++) m.tri(e[k], e[(k + 1) % S], ctr);
+  }
+  // eyes: domes on the sides of the head
+  if (ER) for (const sg of [1, -1]) {
+    const cx = sg * 0.013, cy = hc[1] + 0.004, cz = hc[2] + 0.006, r = 0.0055, NE = ER * 4, ap = m.v(cx + sg * r, cy, cz, 0.9); let pv = null;
+    for (let j = 1; j <= ER; j++) { const th = j / ER * PI * 0.5, cur = []; for (let k = 0; k < NE; k++) { const a = k / NE * TAU; cur.push(m.v(cx + sg * cos(th) * r, cy + cos(a) * sin(th) * r, cz + sin(a) * sin(th) * r, 0.9)); }
+      for (let k = 0; k < NE; k++) { const k2 = (k + 1) % NE; if (!pv) { m.tri(ap, cur[k], cur[k2]); } else qd(pv[k], cur[k], cur[k2], pv[k2], [cx - sg * r, cy, cz]); } pv = cur; }
+  }
+  // fins: membranes; the dorsal on the back of the trunk, the pectorals behind the head
+  const memb = (A, B, nT, nS, aux) => { const gr = [];
+    for (let s = 0; s <= nS; s++) { const r = []; for (let t = 0; t <= nT; t++) { const a = A(t / nT), b = B(t / nT), f = s / nS; r.push(m.v(mix(a[0], b[0], f), mix(a[1], b[1], f), mix(a[2], b[2], f), aux)); } gr.push(r); }
+    for (let s = 0; s < nS; s++) for (let t = 0; t < nT; t++) m.quad(gr[s][t], gr[s][t + 1], gr[s + 1][t + 1], gr[s + 1][t]); };
+  if (FN) {
+    // the dorsal fin's base runs along the back over the trunk (s 0.66 .. 0.8); it stands out backwards (-z)
+    const back = (t) => { const s = 0.66 + 0.14 * t, c = seaSpine(s), r = seaRad(s) * 1.2; return [0, c[1], c[2] - r]; };
+    memb(back, (t) => { const b = back(t); return [0, b[1] + 0.004, b[2] - 0.022 * sin(PI * pow(t, 0.8)) - 0.004]; }, FN > 1 ? 6 : 3, FN > 1 ? 2 : 1, 0.6);
+    if (FN > 1) for (const sg of [1, -1]) {
+      const bx = sg * 0.012, by = N[1] - 0.004, bz = N[2] - 0.004;
+      memb((t) => [bx, by - 0.01 * t, bz + 0.002 * t], (t) => [bx + sg * 0.012, by + 0.002 - 0.014 * t, bz - 0.008 - 0.004 * sin(PI * t)], 3, 1, 0.5);
+    }
+  }
+  return m;
+}
+const SEAHORSE = crSpecies('seahorse', SHMAX, meshSeahorse, { vs: 'vsSea', fs: 'fsSea', wgsl: /*wgsl*/`
+// seahorse: a = where the tail grips, scale; b = up the stem, spin; c = seed, head turn, mesh level; d = dither
+struct SO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
+fn rotX(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x, v.y * c - v.z * s, v.y * s + v.z * c); }
+fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x * c + v.z * s, v.y, -v.x * s + v.z * c); }
+@vertex fn vsSea(i: CVI) -> SO {
+  var o: SO;
+  var l = i.p; var n = i.n.xyz; let u = i.n.w; let t = g.cam.w; let sd = i.c.x;
+  // the spine position s of this vertex (the head and fins count as the top)
+  let s = select(1., sat((u - .1) / .25), u < .37);
+  // fins flutter: a fast wave across the dorsal fin, the pectorals beating
+  if (u > .55 && u < .7) { let e = sat((.075 - l.z) / .03); l.x += sin(t * ${SEA_FLUTTER} + l.y * 900.) * .0045 * e; }
+  if (u > .45 && u < .55) { l.z += sin(t * ${SEA_FLUTTER} * .8 + sd * 9.) * .004 * sat(abs(l.x) / .02 - .5); }
+  // the head turns to look (c.y) and nods; the body above the grip sways and leans with the swell
+  if (u > .37) { let pv = vec3f(0., .262, .09); let yw = i.c.y; let nd = .12 * sin(t * .5 + sd * 13.);
+    l = pv + rotY(rotX(l - pv, nd), yw); n = rotY(rotX(n, nd), yw); }
+  let w = ss(.4, .8, s);
+  let lean = (.1 * sin(t * .6 + sd * 20.) + .04 * sin(t * 1.7 + sd * 7.)) * w; let turn = .18 * sin(t * .3 + sd * 31.) * w;
+  let pv = vec3f(0., .015, .024); l = pv + rotY(rotX(l - pv, lean), turn); n = rotY(rotX(n, lean), turn);
+  let Y = normalize(i.b.xyz); let X0 = normalize(cross(Y, vec3f(0., 0., 1.)) + vec3f(1e-5, 0., 0.)); let Z0 = cross(X0, Y);
+  let cs = cos(i.b.w); let sn = sin(i.b.w); let X = X0 * cs + Z0 * sn; let Z = Z0 * cs - X0 * sn;
+  let wp = i.a.xyz + (X * l.x + Y * l.y + Z * l.z) * i.a.w;
+  o.cp = g.vp * vec4f(wp, 1.); o.wp = wp; o.n = X * n.x + Y * n.y + Z * n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = u;
+  return o;
+}
+@fragment fn fsSea(i: SO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  let n0 = normalize(i.n); let nn = select(n0, select(-n0, n0, ff), i.u > .45 && i.u < .7); // the fins are open sheets
+  let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp); let z = zone(i.wp); let p = i.op; let lv = i.k.z;
+  // colour by seed: yellow, orange-red, brown; a darker back, paler belly; the ring plates edged dark, white speckles
+  let v = floor(fract(i.k.x * 5.3) * 3.);
+  var base = vec3f(.95, .7, .12); if (v > .5) { base = vec3f(.95, .38, .12); } if (v > 1.5) { base = vec3f(.5, .3, .14); }
+  var alb = base; var trn = 0.; var spec = .4;
+  if (i.u < .37) {
+    let s = sat((i.u - .1) / .25);
+    let ring = abs(fract(s * select(30., 40., s < .42)) - .5) * 2.;
+    alb *= .55 + .45 * ss(.95, .6, ring) * (1. - .25 * ss(.0, .5, p.z - .09 * ss(.42, .6, s)));
+    alb = mix(alb, vec3f(.95, .92, .85), step(.93, hs(floor(p.y * 400.) + floor(p.x * 400. + p.z * 300.) * 7. + i.k.x)) * ss(1.5, .5, lv) * .6);
+  } else if (i.u < .45) {
+    alb *= .85 + .15 * sin(p.y * 600.); // fine bands round the snout and head
+    alb = mix(alb, vec3f(.15, .08, .03), ss(.004, .0, abs(p.z - .175)) * .5); // dark tip of the snout
+    if (lv > 1.5) { alb = mix(alb, vec3f(.02), ss(.006, .004, length(vec2f(p.y - .278, p.z - .114)))); } // painted eye far away
+  } else if (i.u < .7) { alb = mix(base, vec3f(1.), .3); trn = .7; spec = .2; } // fins: thin and clear
+  else { let ec = length(vec2f(p.y - .278, p.z - .114)) / .0055; alb = mix(vec3f(.85, .6, .1), vec3f(.01), ss(.7, .5, ec)); spec = 2.; }
+  let E = sunE(i.wp.y, z) * shadow1(i.wp + nn * .03); let ca = caus(i.wp, dist);
+  var c = alb * (E * (.2 + .8 * sat(dot(nn, L))) * (.45 + ca) + amb(i.wp, nn, .7, z) * ${FR_AMB} + hlW(nn, V));
+  c += alb * trn * hlW(-nn, V) * .4;
+  c += (E + vec3f(.4)) * pow(sat(dot(nn, normalize(V + L))), 40.) * spec * .4;
+  c *= ${FR_LIT};
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
+}
+`,
+  put(k, a, o, lv) {
+    a[o] = SH.P[k * 3]; a[o + 1] = SH.P[k * 3 + 1]; a[o + 2] = SH.P[k * 3 + 2]; a[o + 3] = SH.sz[k];
+    a[o + 4] = SH.Y[k * 3]; a[o + 5] = SH.Y[k * 3 + 1]; a[o + 6] = SH.Y[k * 3 + 2]; a[o + 7] = SH.spin[k];
+    a[o + 8] = SH.seed[k]; a[o + 9] = SH.look[k]; a[o + 10] = lv; a[o + 11] = 0;
+  },
+  step(dt) {
+    const cx = CRC[0], cy = CRC[1], cz = CRC[2];
+    for (let k = 0; k < SH.n; k++) {
+      const p = k * 3, dx = cx - SH.P[p], dz = cz - SH.P[p + 2], d = hypot(dx, cy - SH.P[p + 1], dz);
+      // the head turns towards the submarine when it is close: the angle between its belly direction and the camera
+      let want = 0;
+      if (d < SEA_LOOK) {
+        const Yx = SH.Y[p], Yy = SH.Y[p + 1], Yz = SH.Y[p + 2], l = hypot(Yy, Yx) || 1, ax = Yy / l, ay = -Yx / l;
+        const zx = ay * Yz, zz = ax * Yy - ay * Yx, zy = -ax * Yz, c = cos(SH.spin[k]), s = sin(SH.spin[k]);
+        const fx = c * zx - s * ax, fz = c * zz, sx = ax * c + zx * s, sz = zz * s; // belly (Z) and side (X) directions, flat
+        want = clamp(atan2(dx * sx + dz * sz, dx * fx + dz * fz), -0.8, 0.8);
+      }
+      SH.look[k] += (want - SH.look[k]) * min(1, dt * 1.5);
+      crPut(SEAHORSE, k, SH.P[p], SH.P[p + 1] + 0.12 * SH.sz[k], SH.P[p + 2], 0.25 * SH.sz[k]);
+    }
+  },
+});

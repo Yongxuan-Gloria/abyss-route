@@ -83,6 +83,7 @@ function buildTerrain(D) {
 
 // ---------------------------------------------------------------- instance stores
 const KELPCOLS = [];
+const KELPSTEM = []; // per kelp column: x, y, z, H, then its stems' phase, spread, count, twist, lean angle, lean (column())
 const ROCKS = []; // x, y, z, radius of every rock mesh big enough to block a navigation cell (game.js markRocks)
 // Where the jellyfish swarms drift (creatures.js): the places the original scene hung its floating boulder clusters.
 // x, y, z, size (the old boulder count: bigger = more jellyfish), radius. The last 9 are drawn from stream 8 as before.
@@ -153,6 +154,7 @@ function makeWorld(D, T, flyPts, POSES) {
     KELPCOLS.push(x, y, z, H); // for the game grid (game.js)
     const strands = 2 + (rnd() < 0.6) + (rnd() < 0.3), ph = rnd() * TAU, tw = rr(0.1, 0.28), sr = rr(0.2, 0.55), sc = rr(0.75, 1.25);
     const la = rnd() * TAU, lm = rr(0, 0.11), full = rr(0.55, 1.3) * dens;
+    KELPSTEM.push(x, y, z, H, ph, sr, strands, tw, la, lm); // the stems' shape, for the seahorses (friends.js)
     const stem = (s, h) => { const a = ph + s * TAU / strands + h * tw, r = sr * (1 - 0.6 * h / H), ln = lm * h * h / H; return [x + cos(a) * r + cos(la) * ln, z + sin(a) * r + sin(la) * ln, a]; };
     for (let s = 0; s < strands; s++) for (let h = 0; h < H - 1; h += 1.7) { const p = stem(s, h); leaf(big, p[0], y + h, p[1], 2.1, p[2] + PI / 2, 0.1, 0.17, h, 1, rnd(), rnd(), 0.3); }
     const n = floor(H * 30 * full);
