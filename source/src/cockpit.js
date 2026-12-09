@@ -102,7 +102,7 @@ function drawCockpit(dt) {
   ckMsg(c);
   if (over && !CMP.on) ckOver(c, hs, hc);
   audAlarm(c);
-  if (!play) ckEnd(c);
+  if (!play) ckEnd(c, t);
   demoDraw(c); perfDraw(c); // demo.js
   if (ckHelp) ckKeys(c);
   c.setTransform(1, 0, 0, 1, 0, 0);
@@ -265,15 +265,44 @@ function ckOver(c, hs, hc) {
   ckTxt(c, s3, x, yy, 18, C_INK, 'left', 600); x += w3; ckTxt(c, s4, x, yy, 24, C_GOLD, 'left', 800);
   ckTxt(c, 'It says the goal is farther than it really is, so A* no longer guarantees the cheapest route.', cx, yy + 28, 13.5, '#ffb3b3', 'center', 500);
 }
-// the end of a run
-function ckEnd(c) {
-  const win = GM.state === 'win', cx = VW / 2, cy = VH / 2;
-  ckRR(c, cx - 250, cy - 96, 500, 192, 16); c.fillStyle = 'rgba(2,14,20,.9)'; c.fill();
-  c.strokeStyle = win ? C_GOLD : C_RED; c.lineWidth = 1.5; ckGlow(c, win ? C_GOLD : C_RED, 14); c.stroke(); ckNoGlow(c);
-  ckTxt(c, win ? 'CARGO DELIVERED' : 'MISSION FAILED', cx, cy - 50, 34, win ? '#ffd27a' : '#ff7a5c', 'center', 850, HF, 3);
-  ckTxt(c, win ? `${GM.steps} moves · total cost ${fmt(GM.spent)} · detected ${GM.hits} times` : GM.why, cx, cy - 4, 17, C_INK, 'center', 600);
-  if (win) ckTxt(c, `Fuel left ${fmt(GM.fuel)} / ${GM.fuelMax}`, cx, cy + 24, 15, C_MUTE, 'center', 550);
-  ckTxt(c, 'R  restart   ·   N  new sea', cx, cy + 62, 15, C_OK, 'center', 700);
+// the end of a run. A delivery earns up to three stars: delivered; never detected; and a route that costs no more
+// than 5% over the cheapest one from the start (priced with the w the mission started with, so changing w on the way
+// does not move the target)
+const ckStars = () => {
+  const cost = GM.fuelMax - GM.fuel + GM.bestW * GM.hits;
+  return { cost, n: 1 + (GM.hits === 0 ? 1 : 0) + (cost <= GM.best * 1.05 + 1e-6 ? 1 : 0) };
+};
+function ckEnd(c, t) {
+  const win = GM.state === 'win', cx = VW / 2, cy = VH / 2, H = win ? 270 : 192, top = cy - H / 2;
+  // the panel opens with a short pop; the stars light one after another
+  const e = win ? clamp((F[TIME] - GM.winT) / 0.45, 0, 1) : 1, k = 0.85 + 0.15 * (1 - (1 - e) ** 3);
+  c.save(); c.translate(cx, cy); c.scale(k, k); c.translate(-cx, -cy); c.globalAlpha = e;
+  ckRR(c, cx - 260, top, 520, H, 16); c.fillStyle = 'rgba(2,14,20,.92)'; c.fill();
+  c.strokeStyle = win ? C_GOLD : C_RED; c.lineWidth = 1.5; ckGlow(c, win ? C_GOLD : C_RED, 18); c.stroke(); ckNoGlow(c);
+  if (!win) {
+    ckTxt(c, 'MISSION FAILED', cx, cy - 50, 34, '#ff7a5c', 'center', 850, HF, 3);
+    ckTxt(c, GM.why, cx, cy - 4, 17, C_INK, 'center', 600);
+    ckTxt(c, 'R  restart   ·   N  new sea', cx, cy + 62, 15, C_OK, 'center', 700);
+    c.restore(); return;
+  }
+  const S = ckStars(), since = F[TIME] - GM.winT;
+  ckLbl(c, 'Mission complete', cx, top + 30, 'center', C_GOLD, 12);
+  ckGlow(c, 'rgba(255,200,90,.8)', 16); ckTxt(c, 'CARGO DELIVERED', cx, top + 66, 36, '#ffd27a', 'center', 850, HF, 3); ckNoGlow(c);
+  for (let i = 0; i < 3; i++) {
+    const lit = i < S.n, on = clamp((since - 0.5 - i * 0.35) / 0.25, 0, 1), x = cx + (i - 1) * 64, y = top + 122;
+    const sc = lit ? 1 + 0.35 * sin(on * PI) : 1;
+    c.save(); c.translate(x, y); c.scale(sc, sc);
+    if (lit && on > 0) { ckGlow(c, 'rgba(255,200,80,.95)', 18 * on); ckTxt(c, '★', 0, 0, 52, `rgba(255,210,110,${0.25 + 0.75 * on})`, 'center', 800); ckNoGlow(c); }
+    else ckTxt(c, '★', 0, 0, 52, 'rgba(127,243,255,.16)', 'center', 800);
+    c.restore();
+  }
+  const rows = [['Delivered', true], ['Never detected', GM.hits === 0], ['Within 5% of the best route', S.cost <= GM.best * 1.05 + 1e-6]];
+  const lab = rows.map(([l, ok]) => `${ok ? '✓' : '·'}  ${l}`), ws = lab.map((l) => ckW8(c, l, 12.5, 650)), gap = 26;
+  let rx = cx - (ws.reduce((u, v) => u + v, 0) + gap * 2) / 2;
+  lab.forEach((l, i) => { ckTxt(c, l, rx, top + 170, 12.5, rows[i][1] ? C_OK : C_MUTE, 'left', 650); rx += ws[i] + gap; });
+  ckTxt(c, `${GM.steps} moves · cost ${fmt(S.cost)} (best ${fmt(GM.best)}, w = ${GM.bestW}) · detected ${GM.hits} · fuel left ${fmt(GM.fuel)} / ${GM.fuelMax}`, cx, top + 204, 13.5, C_INK, 'center', 550);
+  ckTxt(c, 'R  restart   ·   N  new sea', cx, top + 240, 15, C_OK, 'center', 700);
+  c.restore();
 }
 // key list (H)
 function ckKeys(c) {

@@ -92,6 +92,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - **Fuel per move:** 1 normally, **0.5 with the current, 2 against it**, plus 1 when entering a kelp forest.
 - **Sonar:** each time you enter a cell covered by sonar, you are detected once. The mission fails after 3 detections, or when the fuel left is less than the least fuel any way to the drop-off needs (the game tells you as soon as that happens, instead of waiting for the tank to run dry).
 - **Golden beacons** outside the porthole mark the route A\* found. They dim further ahead and grow larger at turns. Press `Space` to take the advised next step. The route never includes a third detection. If it would need more fuel than is left while a cheaper way still gets there, A\* switches to the least-fuel route and says so.
+- **The drop-off** is marked by two gold rings turning on the seabed and sparks spiralling up a column of light, visible from across the sea and faintly through rock. Delivering sets off a burst of light and a rating of up to three stars: delivered, never detected, and a route within 5% of the cheapest one from the start (priced with the w you started with).
 
 ---
 

@@ -387,6 +387,7 @@ function restart() {
   GM.pos = GM.start; GM.fuel = GM.fuelMax; GM.hits = 0; GM.steps = 0; GM.spent = 0; GM.state = 'play';
   // face the way the route leaves
   GM.lowFuel = false; trueCosts(); plan();
+  GM.best = hStar[GM.start]; GM.bestW = GM.w; // the cheapest cost from the start (the rating at the end compares with it)
   GM.head = 0;
   if (GM.path.length > 1) { const d = dirOf(GM.path[0], GM.path[1]); const h = HDIR.indexOf(d); if (h >= 0) GM.head = h; }
   say2(`New mission: deliver the cargo to ${goalName()}. Fuel ${GM.fuelMax}.`, 0);
@@ -456,7 +457,7 @@ function startAction(a) {
   } else if (gTerr[b] === 1) say2('Through the kelp forest: +1 fuel.', 0);
   else if (against) say2('Against the current: this move costs 2 fuel.', 0);
   else if (f < 1) say2('Riding the current: only 0.5 fuel.', 0);
-  if (GM.pos === GM.goal) { GM.state = 'win'; say2(`Cargo delivered! ${GM.steps} moves, total cost ${fmt(GM.spent)}.`, 0); sfx('win'); }
+  if (GM.pos === GM.goal) { GM.state = 'win'; GM.winT = F[TIME]; say2(`Cargo delivered! ${GM.steps} moves, total cost ${fmt(GM.spent)}.`, 0); sfx('win'); }
   else if (GM.hits >= HIT_MAX) { GM.state = 'lose'; GM.why = 'Caught by sonar 3 times'; sfx('lose'); }
   else checkStranded();
   replan();
@@ -486,7 +487,7 @@ function gUpdate(dt) {
 
 // ---------------------------------------------------------------- what the sprite pass draws
 // instances: (x, y, z, size), (r, g, b, kind + fraction); kinds 0 glow, 1 pulsing beacon, 2 sonar shell point,
-// 3 holographic cell frame (A* search), 4 current speck
+// 3 holographic cell frame (A* search), 4 current speck, 5 drop-off ring point, 6 drop-off spark, 7 delivery burst
 const GI_CAP = 40000, GI = new Float32Array(GI_CAP * 8), GI_AIM = 96;
 let giN = GI_AIM, gDirty = 3; // bit 0: everything, bit 1: aim cube
 function giPut(x, y, z, s, r, g, b, k) {
@@ -496,9 +497,18 @@ function giPut(x, y, z, s, r, g, b, k) {
 const FIB = (() => { const a = [], n = 520, ga = PI * (3 - sqrt(5)); for (let i = 0; i < n; i++) { const y = 1 - 2 * (i + 0.5) / n, r = sqrt(1 - y * y), t = ga * i; a.push(cos(t) * r, y, sin(t) * r); } return a; })();
 function gBuild() {
   giN = GI_AIM;
-  // goal: a tall teal-gold glow
-  const gl = GM.goal; giPut(cwx(gl), cwy(gl), cwz(gl), 1.6, 0.4, 2.2, 1.6, 1.5);
-  for (let i = 1; i < 4; i++) giPut(cwx(gl), cwy(gl) + i * 0.9, cwz(gl), 0.5 - i * 0.08, 0.3, 1.4, 1.1, 1.25);
+  // goal: a teal-gold glow, two gold rings turning opposite ways on the cell's floor and half way up, and sparks
+  // spiralling up a column of light high enough to see from across the sea (the shader animates all of it)
+  const gl = GM.goal, dX = cwx(gl), dY = cwy(gl), dZ = cwz(gl), floorY = dY - GS / 2 + 0.1;
+  giPut(dX, dY, dZ, 1.6, 0.4, 2.2, 1.6, 1.5);
+  for (let i = 1; i < 4; i++) giPut(dX, dY + i * 0.9, dZ, 0.5 - i * 0.08, 0.3, 1.4, 1.1, 1.25);
+  if (GM.state !== 'win') {
+    for (let i = 0; i < 40; i++) giPut(dX, floorY, dZ, 0.16, 1.45, 0, 1, 5 + i / 40);
+    for (let i = 0; i < 28; i++) giPut(dX, floorY, dZ, 0.12, 1.0, GS * 0.55, -1.6, 5 + i / 28);
+    for (let i = 0; i < 48; i++) giPut(dX, floorY, dZ, 0.15, i * 2.39996, 0.25 + (i % 5) * 0.22, 16, 6 + i / 48);
+  }
+  // delivered: a burst of light from the drop-off
+  if (GM.state === 'win') for (let i = 0; i < FIB.length; i += 9) giPut(dX, dY, dZ, GM.winT, FIB[i], FIB[i + 1], FIB[i + 2], 7);
   // route: gold beacons, bigger at turns, darker further along
   const P = GM.path, rvDone = GM.rv >= 1, rvN = rvDone ? Infinity : GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv));
   if (GM.state === 'play' && (rvDone || !GM.rvHide) && !(RP.on && rpK() < rpN())) for (let i = 1; i < P.length; i++) {
