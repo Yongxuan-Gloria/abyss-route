@@ -595,7 +595,7 @@ function frame(now) {
     dynN = dynT = dynG = dynGN = 0; resize();
   }
   F[TIME] += dt;
-  if (!menu) gUpdate(dt);
+  if (!menu) { gUpdate(dt); rpTick(dt); cmpTick(); } // teach.js: replay, comparison
   subCam(dt);
   render();
   gAim(F[CX], F[CY], F[CZ], F[FX], F[FY], F[FZ]);
@@ -612,7 +612,7 @@ const key = (e) => {
   const c = e.code;
   if (c === 'Escape') { ui(!menu); return; }
   if (menu) { if (c === 'Enter' || c === 'Space') { e.preventDefault(); go(); } return; }
-  if (e.repeat && !/Arrow|Key[WADQE]/.test(c)) return;
+  if (e.repeat && !/Arrow|Key[WADQE]|Comma|Period/.test(c)) return;
   switch (c) {
     case 'ArrowLeft': case 'KeyA': act('L'); break;
     case 'ArrowRight': case 'KeyD': act('R'); break;
@@ -624,7 +624,16 @@ const key = (e) => {
     case 'KeyN': newSea(GM.seed + 1); break;
     case 'KeyG': GM.showSearch = !GM.showSearch; gDirty |= 1; break;
     case 'KeyT': GM.showRadar = !GM.showRadar; break;
-    case 'Digit1': setHM(0); break; case 'Digit2': setHM(1); break; case 'Digit3': setHM(2); break;
+    case 'Digit1': setHM(0); break; case 'Digit2': setHM(1); break; case 'Digit3': setHM(2); break; case 'Digit4': setHM(3); break;
+    // A* teaching tools (teach.js)
+    case 'KeyF': rpToggle(); break;
+    case 'KeyK': rpPlay(); break;
+    case 'Comma': if (e.shiftKey) rpTo(0); else rpStepBy(-1); break;
+    case 'Period': if (e.shiftKey) rpTo(rpN()); else rpStepBy(1); break;
+    case 'Home': rpTo(0); break; case 'End': rpTo(rpN()); break;
+    case 'KeyL': rpSpeed(); break;
+    case 'KeyB': cmpToggle(); break;
+    case 'KeyY': HEAT.on = !HEAT.on; break;
     case 'BracketLeft': case 'Minus': setW(GM.w - 1); break;
     case 'BracketRight': case 'Equal': setW(GM.w + 1); break;
     case 'KeyC': lookYaw = lookPit = 0; break;

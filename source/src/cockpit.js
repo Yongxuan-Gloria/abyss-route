@@ -70,8 +70,8 @@ const ADV_TXT = { F: 'AHEAD', L: 'TURN LEFT', R: 'TURN RIGHT', B: 'ROUTE IS BEHI
 const CK_DIR8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 // how much of the last search is shown (the reveal animation), and whether it is all shown
 const ckRvN = () => (GM.rv >= 1 ? Infinity : GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv)));
-const ckClosed = (cc, n) => GM.showSearch && sStamp[cc] === sGen && sState[cc] === 2 && sOrd[cc] <= n;
-const ckOpen = (cc) => GM.showSearch && GM.rv >= 1 && sStamp[cc] === sGen && sState[cc] === 1;
+const ckClosed = (cc, n) => GM.showSearch && (RP.on ? rpClosed(cc) : sStamp[cc] === sGen && sState[cc] === 2 && sOrd[cc] <= n);
+const ckOpen = (cc) => GM.showSearch && (RP.on ? rpOpen(cc) : GM.rv >= 1 && sStamp[cc] === sGen && sState[cc] === 1);
 
 function drawCockpit(dt) {
   ckResize(); ckT += dt;
@@ -92,13 +92,15 @@ function drawCockpit(dt) {
   else {
     if (play) ckCross(c, t);
     ckLeft(c);
-    ckRight(c, hs, hc, over);
+    if (RP.on) rpPanel(c); else ckRight(c, hs, hc, over); // teach.js: the replay's green screen
+    cmpPanel(c);
     if (GM.showRadar) ckMini(c, t);
     else ckPill(c, 'minion', 'T · show minimap', VW - 190, VH - 82, 160, 30, false, () => { GM.showRadar = true; });
   }
   ckBar(c, t);
   ckMsg(c);
-  if (over) ckOver(c, hs, hc);
+  if (over && !CMP.on) ckOver(c, hs, hc);
+  audAlarm(c);
   if (!play) ckEnd(c);
   if (ckHelp) ckKeys(c);
   c.setTransform(1, 0, 0, 1, 0, 0);
@@ -208,11 +210,11 @@ function ckBar(c, t) {
   }
   x += 262; sep();
   ckLbl(c, 'Expanded', x, my - 15);
-  ckTxt(c, (GM.rv < 1 ? Math.floor(GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv))) : GM.pExp).toLocaleString('en-US'), x, my + 9, 20, C_INK, 'left', 750, HF);
+  ckTxt(c, (RP.on ? rpK() : GM.rv < 1 ? Math.floor(GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv))) : GM.pExp).toLocaleString('en-US'), x, my + 9, 20, C_INK, 'left', 750, HF);
   x += 112; sep();
   ckLbl(c, 'h mode', x, my - 15);
-  HMODE_NAME.forEach((n, i) => ckPill(c, 'hm' + i, n, x + i * 70, my - 2, 64, 26, GM.hm === i, () => setHM(i), i === 1));
-  x += 226; sep();
+  HMODE_NAME.forEach((n, i) => ckPill(c, 'hm' + i, n, x + i * 61, my - 2, 57, 26, GM.hm === i, () => setHM(i), i === 1));
+  x += 252; sep();
   ckLbl(c, 'Sonar w', x, my - 15);
   ckPill(c, 'wm', '−', x, my - 2, 30, 26, false, () => setW(GM.w - 1));
   ckTxt(c, String(GM.w), x + 47, my + 11, 20, C_INK, 'center', 800);
@@ -227,6 +229,7 @@ function ckBar(c, t) {
   }
   // hint chips
   const chips = [['G', 'search', GM.showSearch, () => { GM.showSearch = !GM.showSearch; gDirty |= 1; }], ['M', 'map', ckMap, () => { ckMap = !ckMap; }], ['T', 'minimap', GM.showRadar, () => { GM.showRadar = !GM.showRadar; }],
+    ['F', 'replay', RP.on, rpToggle], ['B', 'compare', CMP.on, cmpToggle],
     ['R', 'restart', false, restart], ['N', 'new sea', false, () => newSea(GM.seed + 1)], ['V', 'sound', !muted, mute], ['H', 'keys', ckHelp, () => { ckHelp = !ckHelp; }], ['Esc', 'menu', false, () => ui(true)]];
   let tw = 0; const ws = chips.map(([k, l]) => { const w = ckW8(c, k, 11, 800) + ckW8(c, l, 12, 550) + 26; tw += w + 10; return w; });
   let cxp = VW / 2 - tw / 2; const cyp = VH - 34;
@@ -272,9 +275,11 @@ function ckEnd(c) {
 }
 // key list (H)
 function ckKeys(c) {
-  const rows = [['← →  /  A D', 'turn 90°'], ['↑  /  W', 'forward one cell'], ['E  /  Q', 'rise / dive'], ['Space', "take A*'s next step"], ['1  2  3', 'h mode: Safe / Bold / None'], ['[  ]', 'sonar weight w'],
+  const rows = [['← →  /  A D', 'turn 90°'], ['↑  /  W', 'forward one cell'], ['E  /  Q', 'rise / dive'], ['Space', "take A*'s next step"], ['1  2  3  4', 'h mode: Safe / Bold / None / Tight'], ['[  ]', 'sonar weight w'],
+    ['F', 'replay the search step by step'], ['K', 'replay: play / pause'], [',  .', 'replay: one step back / forward'], ['L', 'replay speed 1× / 4× / 16×'], ['<  >', 'replay: to the start / to the end'],
+    ['B', 'compare the h modes (table + routes)'], ['Y', 'h / h* heat map on the maps'],
     ['G', 'show the search'], ['M', 'tactical map'], ['T', 'minimap'], ['R  /  N', 'restart / new sea'], ['drag', 'look around'], ['wheel', 'crosshair distance'], ['C', 'look straight ahead'], ['V', 'sound'], ['Esc', 'menu']];
-  const w = 460, h = 64 + rows.length * 26, x = VW / 2 - w / 2, y = VH / 2 - h / 2;
+  const w = 520, h = 64 + rows.length * 26, x = VW / 2 - w / 2, y = VH / 2 - h / 2;
   ckRR(c, x, y, w, h, 14); c.fillStyle = 'rgba(2,14,20,.86)'; c.fill(); c.strokeStyle = 'rgba(127,243,255,.5)'; c.lineWidth = 1; c.stroke();
   ckLbl(c, 'Controls · H to close', x + 24, y + 28);
   rows.forEach(([k, v], i) => { ckTxt(c, k, x + 150, y + 60 + i * 26, 14, C_CY, 'right', 750, HF); ckTxt(c, v, x + 170, y + 60 + i * 26, 14, C_INK, 'left', 500); });
@@ -284,6 +289,8 @@ function ckKeys(c) {
 // ---------------------------------------------------------------- maps
 // one cell of the submarine's layer, drawn top-down at (sx, sy) with size S
 function ckCell(c, cc, sx, sy, S, n) {
+  heatCell(c, cc, sx, sy, S); // teach.js: h / h* heat map (Y)
+  if (cc === rpCur()) { c.strokeStyle = '#ffffff'; c.lineWidth = max(1.5, S * 0.14); c.strokeRect(sx - S * 0.45, sy - S * 0.45, S * 0.9, S * 0.9); }
   if (!gPass[cc]) { c.fillStyle = gTerr[cc] === 3 ? 'rgba(150,110,70,.55)' : 'rgba(70,92,100,.62)'; c.fillRect(sx - S / 2, sy - S / 2, S, S); return; }
   if (gSon[cc]) { c.fillStyle = 'rgba(255,60,50,.2)'; c.fillRect(sx - S / 2, sy - S / 2, S, S); }
   if (gTerr[cc] === 1) { c.fillStyle = 'rgba(110,230,120,.55)'; for (let k = 0; k < 3; k++) c.fillRect(sx - S * 0.3 + k * S * 0.25, sy - S * 0.15 + (k & 1) * S * 0.3, S * 0.1, S * 0.1); }
@@ -308,13 +315,18 @@ function ckMini(c, t) {
   }
   for (const s of GM.stations) { const [sx, sy] = P(gx(s.c) - px - ox, gz(s.c) - pz - oz), rr = s.r * S * (0.3 + 0.7 * ((t / 3.4 + (s.c % 7) / 7) % 1));
     c.strokeStyle = 'rgba(255,80,60,.6)'; c.lineWidth = 1.4; c.beginPath(); c.arc(sx, sy, rr, 0, TAU); c.stroke(); c.fillStyle = '#ff4a35'; c.beginPath(); c.arc(sx, sy, 3.5, 0, TAU); c.fill(); }
-  if (GM.state === 'play' && GM.rv >= 1) { c.strokeStyle = C_GOLD; c.lineWidth = 2.2; ckGlow(c, C_GOLD, 8); c.beginPath();
+  cmpRoutes(c, (cc) => P(gx(cc) - px - ox, gz(cc) - pz - oz), 2); // teach.js: every h mode's route (B)
+  if (GM.state === 'play' && GM.rv >= 1 && !CMP.on && !(RP.on && rpK() < rpN())) { c.strokeStyle = C_GOLD; c.lineWidth = 2.2; ckGlow(c, C_GOLD, 8); c.beginPath();
     GM.path.forEach((cc, i) => { const [sx, sy] = P(gx(cc) - px - ox, gz(cc) - pz - oz); i ? c.lineTo(sx, sy) : c.moveTo(sx, sy); }); c.stroke(); ckNoGlow(c); }
   { let [sx, sy] = P(gx(GM.goal) - px - ox, gz(GM.goal) - pz - oz); const l = hypot(sx, sy), lim = 112, pu = 0.6 + 0.4 * sin(t * 4);
     if (l > lim) { sx *= lim / l; sy *= lim / l; c.save(); c.translate(sx, sy); c.rotate(atan2(sy, sx)); ckGlow(c, C_GOLD, 10); c.fillStyle = `rgba(255,243,208,${pu})`; c.beginPath(); c.arc(-4, 0, 4, 0, TAU); c.fill(); c.strokeStyle = `rgba(255,243,208,${pu})`; c.lineWidth = 2; c.beginPath(); c.moveTo(3, -5); c.lineTo(9, 0); c.lineTo(3, 5); c.stroke(); ckNoGlow(c); c.restore(); }
     else { ckGlow(c, C_GOLD, 14); c.fillStyle = '#fff3d0'; c.beginPath(); c.arc(sx, sy, 5, 0, TAU); c.fill(); ckNoGlow(c); } }
   c.restore();
   c.fillStyle = '#ffd24a'; const sx = X + w / 2, sy = Y + h / 2 + 20; c.beginPath(); c.moveTo(sx, sy - 9); c.lineTo(sx - 7, sy + 7); c.lineTo(sx + 7, sy + 7); c.closePath(); c.fill();
+  if (RP.on) { const k = rpK(), n = rpN(); c.fillStyle = 'rgba(125,255,176,.25)'; c.fillRect(X + 10, Y + h - 12, w - 20, 4); c.fillStyle = '#7dffb0'; c.fillRect(X + 10, Y + h - 12, (w - 20) * (n ? k / n : 0), 4);
+    ckTxt(c, `replay ${k} / ${n}`, X + w - 12, Y + h - 22, 11, '#7dffb0', 'right', 700); }
+  if (CMP.on) for (let m = 0; m < HMODE_N; m++) { c.fillStyle = CMP_COL[m]; c.fillRect(X + 12 + m * 68, Y + 12, 14, 4); ckTxt(c, HMODE_NAME[m], X + 30 + m * 68, Y + 14, 11, C_INK, 'left', 650); }
+  if (HEAT.on) ckTxt(c, `h / h* · ${HMODE_NAME[GM.hm]}`, X + 12, Y + (CMP.on ? 32 : 14), 11, C_INK, 'left', 650);
 }
 // the tactical map (M): the whole operating area top-down, north up. The submarine's layer in full, the search on
 // other layers as a faint shadow, the whole route.
@@ -338,7 +350,8 @@ function ckBigMap(c, t) {
     c.fillStyle = 'rgba(255,60,50,.1)'; c.strokeStyle = 'rgba(255,90,80,.75)'; c.lineWidth = 1.5; c.beginPath(); c.arc(sx, sy, s.r * S, 0, TAU); c.fill(); c.stroke();
     c.fillStyle = '#ff4a35'; c.beginPath(); c.arc(sx, sy, S * 0.3, 0, TAU); c.fill(); }
   c.restore();
-  if (GM.state === 'play' && GM.rv >= 1 && GM.path.length > 1) {
+  cmpRoutes(c, (cc) => [X + (gx(cc) + 0.5) * S, Y + (gz(cc) + 0.5) * S], max(2.5, S * 0.2)); // teach.js (B)
+  if (GM.state === 'play' && GM.rv >= 1 && GM.path.length > 1 && !CMP.on && !(RP.on && rpK() < rpN())) {
     c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = C_GOLD; c.lineWidth = max(2.5, S * 0.22); ckGlow(c, C_GOLD, 12); c.beginPath();
     GM.path.forEach((cc, i) => { const sx = X + (gx(cc) + 0.5) * S, sy = Y + (gz(cc) + 0.5) * S; i ? c.lineTo(sx, sy) : c.moveTo(sx, sy); }); c.stroke(); ckNoGlow(c);
     GM.path.forEach((cc, i) => { if (i === 0 || gy(cc) === gy(GM.path[i - 1])) return; const sx = X + (gx(cc) + 0.5) * S, sy = Y + (gz(cc) + 0.5) * S; ckTxt(c, gy(cc) > gy(GM.path[i - 1]) ? '▲' : '▼', sx + S * 0.6, sy - S * 0.5, max(9, S * 0.5), C_GOLD, 'center', 800); });
@@ -361,6 +374,9 @@ function ckBigMap(c, t) {
   item((x, y) => { c.fillStyle = '#ffd24a'; c.beginPath(); c.moveTo(x, y - 8); c.lineTo(x - 6, y + 6); c.lineTo(x + 6, y + 6); c.closePath(); c.fill(); }, 'Submarine');
   item((x, y) => { c.fillStyle = '#fff'; ckGlow(c, C_GOLD, 10); c.beginPath(); c.arc(x, y, 6, 0, TAU); c.fill(); ckNoGlow(c); }, 'Drop-off');
   ly += 14; ckLbl(c, `h mode · ${HMODE_NAME[GM.hm]}`, lx, ly); ly += 22; ckTxt(c, HMODE_DESC[GM.hm], lx, ly, 13, C_MUTE, 'left', 550);
+  if (CMP.on) { ly += 28; ckLbl(c, 'Routes by h mode (B)', lx, ly); ly = cmpLegend(c, lx, ly + 22); }
+  if (HEAT.on) { ly += 12; ly = heatLegend(c, lx, ly, 200); }
+  if (RP.on) { ly += 12; ckTxt(c, `Replay · step ${rpK()} / ${rpN()} · white: expanding`, lx, ly, 12.5, '#7dffb0', 'left', 650); ly += 10; }
   ly += 34; ckPill(c, 'mapclose', 'M · back to cockpit', lx, ly, 180, 28, false, () => { ckMap = false; });
 }
 

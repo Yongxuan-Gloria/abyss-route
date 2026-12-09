@@ -10,6 +10,8 @@
 // h modes: Safe = 0.5 x Manhattan (never above the true cost: every step costs >= 0.5)
 //          Bold = 2 x Manhattan (can overestimate: fewer expansions, may miss the best route)
 //          None = 0 (Dijkstra)
+//          Tight = per-direction Manhattan: each axis priced at the cheapest move this sea has in that direction
+//                  (admissible and consistent; proof at hTight below)
 // h* (the true lowest cost to the goal from every cell) comes from one reverse Dijkstra from the goal.
 
 const GS = 3, GX0 = -42, GY0 = -53, GZ0 = -54, GNX = 40, GNY = 14, GNZ = 36, GN = GNX * GNY * GNZ;
@@ -19,7 +21,8 @@ const GSTEP = [1, -1, GNX, -GNX, GNX * GNY, -GNX * GNY];
 const HDIR = [5, 0, 4, 1];
 const TERR_NAME = ['open water', 'kelp forest', 'rock', 'shipwreck'];
 const DIR_NAME = ['east →', 'west ←', 'rising ↑', 'sinking ↓', 'south ↓', 'north ↑'];
-const HMODE_NAME = ['Safe', 'Bold', 'None'], HMODE_K = [0.5, 2, 0], HMODE_DESC = ['0.5 × Manhattan', '2 × Manhattan', 'h = 0 (Dijkstra)'];
+const HMODE_NAME = ['Safe', 'Bold', 'None', 'Tight'], HMODE_K = [0.5, 2, 0, 0], HMODE_DESC = ['0.5 × Manhattan', '2 × Manhattan', 'h = 0 (Dijkstra)', 'Σ |Δ| × min step'];
+const HMODE_N = HMODE_NAME.length;
 
 const gPass = new Uint8Array(GN), gEdge = new Uint8Array(GN), gTerr = new Uint8Array(GN), gComp = new Uint8Array(GN);
 const gCur = new Int8Array(GN), gSon = new Uint8Array(GN);
@@ -145,31 +148,80 @@ const hStar = new Float64Array(GN);
 const fuelCost = (a, d, b) => (gCur[a] < 0 ? 1 : gCur[a] === d ? 0.5 : gCur[a] === GOPP[d] ? 2 : 1) + (gTerr[b] === 1 ? 1 : 0);
 const stepCost = (a, d, b) => fuelCost(a, d, b) + GM.w * gSon[b];
 const manh = (a, b) => abs(gx(a) - gx(b)) + abs(gy(a) - gy(b)) + abs(gz(a) - gz(b));
-const hOf = (c) => HMODE_K[GM.hm] * manh(c, GM.goal);
+const hOf = (c) => hMode(c, GM.hm);
+const hMode = (c, m) => (m === 3 ? hTight(c) : HMODE_K[m] * manh(c, GM.goal));
+
+// ---------------------------------------------------------------- the Tight heuristic
+// TIGHT_C[d] = the cheapest single move in direction d anywhere in this sea (fuel + w x sonar, over every legal move;
+// tightPrep, after every change of sea or w). With dx, dy, dz the cell steps still needed towards the goal:
+//   hTight(n) = |dx| x TIGHT_C[east or west] + |dy| x TIGHT_C[up or down] + |dz| x TIGHT_C[south or north]
+// Why it is a fair guess:
+//   consistent: take any move n -> n' in direction d, cost c(n, n') >= TIGHT_C[d] (TIGHT_C is a minimum over all
+//     moves). Only the term of d's axis changes. Towards the goal it drops by exactly TIGHT_C[d] <= c(n, n'); away
+//     from the goal (or past it) it grows, so h(n) - h(n') <= 0 <= c(n, n'). Either way h(n) <= c(n, n') + h(n').
+//   admissible: h(goal) = 0, and adding the inequality along the best route n = n0 .. nk = goal gives
+//     h(n) <= c(n0, n1) + ... + c(nk-1, nk) = h*(n).
+// Why it is tighter than Safe (0.5 x Manhattan): Safe prices every move at 0.5, the price of riding a current. But
+// there are no sinking currents at all, so every move down costs at least 1, and horizontal directions no stream
+// flows in cost at least 1 too. Tight >= Safe everywhere, so it never expands more cells.
+// hAudit (below) checks h <= h* at every cell and h(n) <= c + h(n') on every move after every change.
+const TIGHT_C = new Float64Array(6);
+function tightPrep() {
+  TIGHT_C.fill(Infinity);
+  for (let a = 0; a < GN; a++) if (gPass[a]) for (let d = 0; d < 6; d++) { const b = gCan(a, d); if (b >= 0) { const k = stepCost(a, d, b); if (k < TIGHT_C[d]) TIGHT_C[d] = k; } }
+  for (let d = 0; d < 6; d++) if (TIGHT_C[d] === Infinity) TIGHT_C[d] = 0; // no move that way at all: no claim
+}
+function hTight(c) {
+  const g = GM.goal, dx = gx(g) - gx(c), dy = gy(g) - gy(c), dz = gz(g) - gz(c);
+  return (dx > 0 ? dx * TIGHT_C[0] : -dx * TIGHT_C[1]) + (dy > 0 ? dy * TIGHT_C[2] : -dy * TIGHT_C[3]) + (dz > 0 ? dz * TIGHT_C[4] : -dz * TIGHT_C[5]);
+}
+// the automatic check: for each h mode, cells where h > h* (not admissible there) and moves where h(n) > c + h(n')
+// (not consistent there). Safe and Tight must score 0 / 0: anything else raises the alarm in the cockpit.
+const AUD = { cells: 0, moves: 0, over: new Int32Array(HMODE_N), incons: new Int32Array(HMODE_N), worst: new Float64Array(HMODE_N) };
+function hAudit() {
+  AUD.cells = AUD.moves = 0; AUD.over.fill(0); AUD.incons.fill(0); AUD.worst.fill(0);
+  for (let a = 0; a < GN; a++) {
+    if (!gPass[a] || hStar[a] === Infinity) continue;
+    AUD.cells++;
+    for (let m = 0; m < HMODE_N; m++) { const e = hMode(a, m) - hStar[a]; if (e > 1e-9) { AUD.over[m]++; if (e > AUD.worst[m]) AUD.worst[m] = e; } }
+    for (let d = 0; d < 6; d++) {
+      const b = gCan(a, d); if (b < 0) continue; AUD.moves++;
+      const k = stepCost(a, d, b); for (let m = 0; m < HMODE_N; m++) if (hMode(a, m) > k + hMode(b, m) + 1e-9) AUD.incons[m]++;
+    }
+  }
+}
+
+// A record of the search for the step-by-step replay (teach.js). aStar only writes it; nothing in the search reads
+// it. Expansion k: cell trC[k] with its g and h; the pushes it made are trNb / trNf (cell, f) from trN0[k] to
+// trN0[k + 1]; sOpenAt[c] is the expansion that first put c on the open list (-1: the start).
+const trC = new Int32Array(GN), trG = new Float64Array(GN), trH = new Float64Array(GN), trN0 = new Int32Array(GN + 1);
+const trNb = new Int32Array(GN * 6), trNf = new Float64Array(GN * 6), sOpenAt = new Int32Array(GN);
 
 // A* from `from` to GM.goal. Fills GM.path / pCost / pFuel / pSonar / pExp and the search marks
 // (sState: 1 open, 2 closed, valid where sStamp === sGen).
 function aStar(from) {
-  sGen++; hpN = 0; let exp = 0;
+  sGen++; hpN = 0; let exp = 0, nn = 0;
   const goal = GM.goal;
-  sG[from] = 0; sPar[from] = -1; sStamp[from] = sGen; sState[from] = 1;
+  sG[from] = 0; sPar[from] = -1; sStamp[from] = sGen; sState[from] = 1; sOpenAt[from] = -1; trN0[0] = 0;
   hpPush(hOf(from), from);
   let found = false;
   while (hpN) {
     const c = hpPop();
     if (sState[c] === 2) continue; // stale entry
     sState[c] = 2; sOrd[c] = exp++;
+    trC[exp - 1] = c; trG[exp - 1] = sG[c]; trH[exp - 1] = hOf(c); trN0[exp - 1] = trN0[exp] = nn; // (record)
     if (c === goal) { found = true; break; }
     const gc = sG[c];
     for (let d = 0; d < 6; d++) {
       const b = gCan(c, d); if (b < 0) continue;
       const ng = gc + stepCost(c, d, b);
-      if (sStamp[b] !== sGen) { sStamp[b] = sGen; sState[b] = 0; sG[b] = Infinity; }
+      if (sStamp[b] !== sGen) { sStamp[b] = sGen; sState[b] = 0; sG[b] = Infinity; sOpenAt[b] = exp - 1; }
       if (sState[b] === 2) continue; // closed: not reopened (an overestimating h can therefore miss the best route)
       if (ng < sG[b] - 1e-9) {
         sG[b] = ng; sPar[b] = c; sState[b] = 1;
         const h = hOf(b);
         hpPush(ng + h + h * 1e-6, b); // ties: prefer the cell nearer the goal
+        trNb[nn] = b; trNf[nn++] = ng + h; trN0[exp] = nn; // (record)
       }
     }
   }
@@ -199,6 +251,7 @@ function trueCosts() {
       if (nd < hStar[a] - 1e-9) { hStar[a] = nd; hpPush(nd, a); }
     }
   }
+  tightPrep(); hAudit(); // (both depend on the sea and w, like h*)
 }
 
 // ---------------------------------------------------------------- a new sea: goal, start, currents, sonar
@@ -289,7 +342,7 @@ function reveal(dur, hide) { GM.rv = 0; GM.rvDur = dur; GM.rvHide = hide; }
 const GOAL_NAMES = ['the shipwreck', "the wreck's stern", 'the whale-tail statue', 'the pillar window', 'the great arch'];
 const goalName = () => GOAL_NAMES[GOALS.findIndex((p) => nearestWater(...p) === GM.goal)] || 'the drop-off';
 function setW(w) { w = clamp(w, 0, 8); if (w === GM.w) return; GM.w = w; trueCosts(); replan(1.6, true); }
-function setHM(m) { GM.hm = (m + 3) % 3; replan(1.6, true); }
+function setHM(m) { GM.hm = (m + HMODE_N) % HMODE_N; replan(1.6, true); }
 function say2(m, bad) { GM.msg = m; GM.msgT = 0; GM.msgBad = bad; }
 
 // relative advice for the next step of the plan: 'F' forward, 'L' left, 'R' right, 'B' behind, 'U' up, 'D' down, '' none
@@ -384,7 +437,7 @@ function gBuild() {
   for (let i = 1; i < 4; i++) giPut(cwx(gl), cwy(gl) + i * 0.9, cwz(gl), 0.5 - i * 0.08, 0.3, 1.4, 1.1, 1.25);
   // route: gold beacons, bigger at turns, darker further along
   const P = GM.path, rvDone = GM.rv >= 1, rvN = rvDone ? Infinity : GM.pExp * (1 - (1 - GM.rv) * (1 - GM.rv));
-  if (GM.state === 'play' && (rvDone || !GM.rvHide)) for (let i = 1; i < P.length; i++) {
+  if (GM.state === 'play' && (rvDone || !GM.rvHide) && !(RP.on && rpK() < rpN())) for (let i = 1; i < P.length; i++) {
     const c = P[i], turn = i + 1 < P.length && dirOf(P[i - 1], c) !== dirOf(c, P[i + 1]);
     const f = 0.2 + 1.5 * exp(-(i - 1) / 8);
     giPut(cwx(c), cwy(c), cwz(c), turn ? 0.42 : 0.24, 1.0 * f, 0.66 * f, 0.2 * f, 1 + (i % 16) / 16);
@@ -400,7 +453,8 @@ function gBuild() {
   for (let c = 0; c < GN; c++) if (gSon[c]) giPut(cwx(c), cwy(c), cwz(c), 0.09, 0.42, 0.04, 0.02, 0);
   // A* search as holographic cell frames, in expansion order: closed cyan (the newest ones bright, the search's
   // leading edge), still-open amber once the search is complete
-  if (GM.showSearch) for (let c = 0; c < GN; c++) {
+  if (GM.showSearch && RP.on) rpBuild(); // the step-by-step replay (teach.js) instead
+  else if (GM.showSearch) for (let c = 0; c < GN; c++) {
     if (sStamp[c] !== sGen || c === GM.pos) continue;
     if (sState[c] === 2) {
       if (sOrd[c] > rvN) continue;
