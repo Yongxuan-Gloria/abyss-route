@@ -190,7 +190,8 @@ const WK = array<vec3f, 10>(vec3f(1., 2., 1.), vec3f(-2., 1., .9), vec3f(3., 1.,
 
 // ---------------------------------------------------------------- shared scene code
 const S_G = /*wgsl*/`
-struct G { vp: mat4x4f, sm: mat4x4f, cam: vec4f, right: vec4f, up: vec4f, fwd: vec4f, sun: vec4f, res: vec4f, mis: vec4f, gm: vec4f, gv: vec4f, hl: vec4f };
+struct G { vp: mat4x4f, sm: mat4x4f, cam: vec4f, right: vec4f, up: vec4f, fwd: vec4f, sun: vec4f, res: vec4f, mis: vec4f, gm: vec4f, gv: vec4f, hl: vec4f,
+  fx: vec4f, bl: array<vec4f, 32> }; // fx, bl: rtfx.js (effects on, glow lights)
 const SIG = vec3f(.058, .0235, .0195);
 const KD = vec3f(.056, .0245, .0170);
 const WCOL = vec3f(.16, .58, .90);
@@ -217,6 +218,9 @@ fn fogIn(ro: vec3f, rd: vec3f, d: f32, z: f32, sun: vec3f) -> vec3f {
 }
 `;
 
+// rtfx.js (stage 8): the headlight's lamp for the soft shadows and the shafts, metres right of and below the porthole
+// (a lamp at the eye would hide every shadow behind what casts it)
+const RTFX_LAMP = [0.75, -0.85];
 // the submarine's headlight (g.hl: direction, strength), lamp at the camera
 const S_SPOT = /*wgsl*/`
 fn spot(p: vec3f) -> f32 {
@@ -674,9 +678,42 @@ const W_POST = S_G + W_FS + /*wgsl*/`
 @group(0) @binding(4) var tB: texture_2d<f32>;
 @group(0) @binding(5) var tDp: texture_depth${AA > 1 ? '_multisampled' : ''}_2d;
 @group(0) @binding(6) var tG: texture_2d<f32>;
+@group(0) @binding(7) var tV: texture_3d<f32>;
 ${S_SPOT}
 fn tmap(x: vec3f) -> vec3f { return sat3((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14)); }
 fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.), vec3f(1.)); }
+// ---- simulated ray-traced effects (rtfx.js): helpers
+fn fxOn(k: u32) -> bool { return (u32(g.fx.x) & (1u << k)) != 0u; }
+// open water round p in metres (< 0 in rock): the 1.5 m distance field of the rock
+fn sdf(p: vec3f) -> f32 { return (textureSampleLevel(tV, sC, (p - vec3f(-192., -56., -192.)) / vec3f(384., 60., 384.), 0.).r - .5) * 12.; }
+fn zAt(q: vec2i) -> f32 { return g.fwd.w / max(textureLoad(tDp, clamp(q, vec2i(0), vec2i(g.res.xy) - 1), 0), 1e-6); }
+// the world position seen at pixel q (centre) at view depth z
+fn wAt(q: vec2f, z: f32) -> vec3f {
+  let uv = q * g.res.zw; let nd = vec2f(uv.x * 2. - 1., 1. - uv.y * 2.);
+  return g.cam.xyz + (g.fwd.xyz + g.right.xyz * (nd.x * g.right.w) + g.up.xyz * (nd.y * g.up.w)) * z;
+}
+// the headlight's lamp for shadows and shafts: under the porthole, to the right
+fn lampP() -> vec3f { return g.cam.xyz + g.right.xyz * ${RTFX_LAMP[0]} + g.up.xyz * ${RTFX_LAMP[1]}; }
+// 1: soft shadow from the lamp: sphere tracing through the distance field, the penumbra from the closest miss
+fn fxShadow(p: vec3f, n: vec3f) -> f32 {
+  // start off the surface (the field's cells are 1.5 m: near the surface it is not exact, and a surface in a hollow
+  // of it would shadow itself), and trace with a bias of half a cell
+  let L = lampP(); let q0 = p + n * .75; let v = L - q0; let dl = length(v); let dir = v / dl;
+  var s = 1.; var t = .5; let N = i32(18. * g.fx.z);
+  for (var i = 0; i < N; i++) {
+    let h = sdf(q0 + dir * t);
+    s = min(s, 4. * (h + .6) / t);
+    t += clamp(h, .3, 3.);
+    if (t > dl - .8 || s < .02) { break; }
+  }
+  return ss(0., 1., s);
+}
+// 6: how much of the lamp a point in the water sees (a short soft trace)
+fn fxBeamVis(q: vec3f) -> f32 {
+  let L = lampP(); let v = L - q; let d = length(v); let dir = v / d; var s = 1.; var t = .3;
+  for (var i = 0; i < i32(5. * g.fx.z + .5); i++) { if (t > d - .3) { break; } let h = sdf(q + dir * t); s = min(s, 3. * (h + .25) / t); t += max(h, .4); }
+  return sat(s);
+}
 @fragment fn fs(@builtin(position) fc: vec4f) -> @location(0) vec4f {
   let px = vec2i(fc.xy);
   let uv = fc.xy * g.res.zw;
@@ -693,18 +730,87 @@ fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.), vec3f(1.)); }
     acc += r.rgb * w; ws += w;
   }
   var c = textureLoad(tS, px, 0).rgb + acc / ws;
-  let bl = textureSampleLevel(tB, sC, uv, 0.).rgb;
-  c = mix(c, bl, .06) + bl * .03;
-  c *= g.mis.x;
-  // deep water at night: the scene is lit by the submarine's headlight, the rest fades into the dark
   let ndc = vec2f(uv.x * 2. - 1., 1. - uv.y * 2.);
   let rd = g.fwd.xyz + g.right.xyz * (ndc.x * g.right.w) + g.up.xyz * (ndc.y * g.up.w);
-  c *= .05 + spot(g.cam.xyz + rd * min(zf, 500.)) * 1.3;
-  // light scattered by the water inside the beam
-  let rl = length(rd); let rn = rd / rl; let dmax = min(zf * rl, 32.); let jt = ign(fc.xy);
-  var sc = 0.;
-  for (var k = 0; k < 10; k++) { sc += spot(g.cam.xyz + rn * ((f32(k) + jt) * .1 * dmax)); }
+  let rl = length(rd); let rn = rd / rl; let jt = ign(fc.xy);
+  // ---- simulated ray-traced effects: the surface seen here (position, normal from the depth buffer)
+  let geo = zf < 150.; let sc0 = c; var dbg = vec3f(-1.); // dbg: rtfx.js's debug view of one effect's term
+  let p = g.cam.xyz + rd * min(zf, 500.); var nrm = vec3f(0., 1., 0.);
+  if (geo) {
+    let zx = zAt(px + vec2i(1, 0)); let zx2 = zAt(px - vec2i(1, 0)); let zy = zAt(px + vec2i(0, 1)); let zy2 = zAt(px - vec2i(0, 1));
+    let cx = fc.xy + select(vec2f(-1., 0.), vec2f(1., 0.), abs(zx - zf) < abs(zx2 - zf)); let cy = fc.xy + select(vec2f(0., -1.), vec2f(0., 1.), abs(zy - zf) < abs(zy2 - zf));
+    let dx = (wAt(cx, select(zx2, zx, abs(zx - zf) < abs(zx2 - zf))) - p) * select(-1., 1., cx.x > fc.x);
+    let dy = (wAt(cy, select(zy2, zy, abs(zy - zf) < abs(zy2 - zf))) - p) * select(-1., 1., cy.y > fc.y);
+    nrm = normalize(cross(dy, dx)); if (dot(nrm, g.cam.xyz - p) < 0.) { nrm = -nrm; }
+  }
+  // 5: the underside of the sea surface mirrors the scene below it (beyond Snell's window: total internal reflection).
+  // March the reflected ray in screen space against the depth buffer.
+  if (fxOn(4u) && rn.y > .05 && p.y > -1.2 && zf < 400.) {
+    let t0 = g.cam.w; let wn = normalize(vec3f(sin(p.x * .7 + t0 * .9) * .04 + sin(p.z * 1.3 - t0) * .03, -1., cos(p.z * .8 + t0 * .7) * .04));
+    let r = reflect(rn, wn); var hit = vec3f(0.); var got = 0.; var t = 1.;
+    for (var k = 0; k < i32(20. * g.fx.z); k++) {
+      t *= 1.28; let q = p + r * t; let cp = g.vp * vec4f(q, 1.); if (cp.w < .3) { break; }
+      let su = vec2f(cp.x / cp.w * .5 + .5, .5 - cp.y / cp.w * .5); if (any(su < vec2f(0.)) || any(su > vec2f(1.))) { break; }
+      let sp = vec2i(su * g.res.xy); let zs = zAt(sp);
+      if (cp.w > zs + .2 && cp.w < zs + t * .35 + 1.5) {
+        // behind the depth buffer: halve the last step a few times to find where the ray went behind it
+        var t0 = t / 1.28; var t1 = t; var sq = su;
+        for (var b = 0; b < 4; b++) { let tm = (t0 + t1) * .5; let cm = g.vp * vec4f(p + r * tm, 1.); let um = vec2f(cm.x / cm.w * .5 + .5, .5 - cm.y / cm.w * .5);
+          if (cm.w > zAt(vec2i(um * g.res.xy)) + .2) { t1 = tm; sq = um; } else { t0 = tm; } }
+        hit = textureLoad(tS, vec2i(sq * g.res.xy), 0).rgb; got = ss(1., .8, max(abs(sq.x - .5), abs(sq.y - .5)) * 2.); break;
+      }
+    }
+    let ct = rn.y; let R = mix(1., .03 + .97 * pow(1. - ct, 5.), ss(.62, .7, ct)); // mirror outside the window
+    c = mix(c, hit, got * R * .8); dbg = select(dbg, vec3f(got * R), g.fx.w == 5.);
+  }
+  let bl = textureSampleLevel(tB, sC, uv, 0.).rgb;
+  c = mix(c, bl, .06) + bl * .03;
+  // 2: ambient occlusion from the depth buffer: samples in a 0.9 m disc round the point, occluded by what rises above
+  // its tangent plane
+  if (fxOn(1u) && geo) {
+    let R = .9; let rp = clamp(R / (zf * g.up.w) * g.res.y * .5, 2., 90.); let N = i32(10. * g.fx.z); var occ = 0.;
+    for (var k = 0; k < N; k++) {
+      let a = jt * 6.283 + f32(k) * 2.39996; let rr = (f32(k) + .5) / f32(N);
+      let q = fc.xy + vec2f(cos(a), sin(a)) * rr * rp; let v = wAt(q, zAt(vec2i(q))) - p; let d2 = dot(v, v);
+      occ += max(0., dot(v, nrm) - .015 * zf) / (d2 + .03) * (1. - ss(R * R, R * R * 4., d2));
+    }
+    c *= mix(1., max(0., 1. - 1.6 * occ / f32(N)), .85); dbg = select(dbg, vec3f(max(0., 1. - 1.6 * occ / f32(N))), g.fx.w == 2.);
+  }
+  c *= g.mis.x;
+  // deep water at night: the scene is lit by the submarine's headlight, the rest fades into the dark
+  // (1: the lit part is shadowed by rock between it and the lamp)
+  var sh = 1.; if (fxOn(0u) && geo && zf < 60.) { sh = fxShadow(p, nrm); } dbg = select(dbg, vec3f(sh) * (.3 + .7 * sat(spot(p) * 1.3)), g.fx.w == 1.);
+  let lit = spot(p) * 1.3;
+  c *= .05 + lit * sh;
+  // a guess at the surface's colour (the light effects below need one): its hue, from the unlit scene
+  let alb = clamp(mix(vec3f(.3), sc0 / max(dot(sc0, vec3f(.333)), .02) * .3, .6), vec3f(0.), vec3f(.8));
+  // 7: one bounce of light: what the beam lights nearby lights this point too (4 samples in a 2.5 m disc; only near
+  // the beam, where there is light to bounce)
+  if (fxOn(6u) && geo && zf < 45. && spot(p) > .02) {
+    let rp = clamp(2.5 / (zf * g.up.w) * g.res.y * .5, 4., 140.); var gi = vec3f(0.);
+    for (var k = 0; k < 4; k++) {
+      let a = jt * 6.283 + f32(k) * 2.39996; let q = fc.xy + vec2f(cos(a), sin(a)) * (f32(k) + .5) / 4. * rp; let qi = vec2i(q);
+      let pq = wAt(q, zAt(qi)); let v = pq - p; let d2 = dot(v, v) + .3;
+      gi += textureLoad(tS, clamp(qi, vec2i(0), vec2i(g.res.xy) - 1), 0).rgb * spot(pq) * sat(dot(nrm, v) * inverseSqrt(d2)) / d2;
+    }
+    c += alb * gi * g.mis.x * 1.3 * .5; dbg = select(dbg, alb * gi * g.mis.x * 1.3 * .5 * 4., g.fx.w == 7.);
+  }
+  // light scattered by the water inside the beam (6: shadowed where rock stands between the lamp and the water)
+  let dmax = min(zf * rl, 32.); let occl = fxOn(5u);
+  var sc = 0.; var sc1 = 0.;
+  for (var k = 0; k < 10; k++) { let q = g.cam.xyz + rn * ((f32(k) + jt) * .1 * dmax); var s = spot(q); sc1 += s; if (occl && s > .02) { s *= fxBeamVis(q); } sc += s; }
+  dbg = select(dbg, vec3f(sc / max(sc1, 1e-3)) * sat(sc1), g.fx.w == 6.);
   c += vec3f(.16, .36, .42) * sc * dmax * .0011;
+  // 3: light from the glowing creatures (rtfx.js: the nearest 16) on the surfaces round them
+  if (fxOn(2u) && geo) {
+    var bio = vec3f(0.);
+    for (var i = 0; i < i32(g.fx.y); i++) {
+      let a = g.bl[i * 2]; let L = a.xyz - p; let d2 = dot(L, L); let r2 = a.w * a.w;
+      if (d2 < r2 * 9.) { bio += g.bl[i * 2 + 1].rgb * sat(dot(nrm, L) * inverseSqrt(d2 + 1e-4) * .8 + .2) * r2 / (r2 + d2 * 2.) * (1. - ss(r2 * 4., r2 * 9., d2)); }
+    }
+    c += alb * bio * exp(-.035 * zf); dbg = select(dbg, alb * bio * exp(-.035 * zf) * 3., g.fx.w == 3.);
+  }
+  if (dbg.x >= 0.) { return vec4f(pow(sat3(dbg), vec3f(1. / 2.2)), 1.); }
   // the game's markers (beacons, search, sonar), drawn after the scene with its depth
   c += textureLoad(tG, px, 0).rgb;
   let q = uv - .5;

@@ -48,8 +48,8 @@ const tDetail = tex(1024, 1024, 'rgba8unorm', TU.RENDER_ATTACHMENT | TU.TEXTURE_
 const tVol = tex(NX / 2, NY / 2, 'rg8unorm', TU.TEXTURE_BINDING | TU.COPY_DST, { d: NZ / 2 });
 const tMap = tex(512, 512, 'rgba8unorm', TU.TEXTURE_BINDING | TU.COPY_DST);
 
-const UB = new Float32Array(72), UBS = new Float32Array(72);
-const ubo = device.createBuffer({ size: 288, usage: BU.UNIFORM | BU.COPY_DST }), uboS = device.createBuffer({ size: 288, usage: BU.UNIFORM | BU.COPY_DST });
+const UB = new Float32Array(204), UBS = new Float32Array(204); // G (shaders.js): 72 floats, then rtfx.js's fx and glow lights
+const ubo = device.createBuffer({ size: 816, usage: BU.UNIFORM | BU.COPY_DST }), uboS = device.createBuffer({ size: 816, usage: BU.UNIFORM | BU.COPY_DST });
 const WT = new Float32Array(4), uboW = device.createBuffer({ size: 16, usage: BU.UNIFORM | BU.COPY_DST });
 
 const VF = SS.VERTEX | SS.FRAGMENT;
@@ -373,7 +373,7 @@ function resize() {
   bgRays = device.createBindGroup({ layout: pRays.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ubo } }, { binding: 1, resource: sRep }, { binding: 2, resource: sCmp },
     { binding: 3, resource: tShadow.createView() }, { binding: 4, resource: tWater.createView() }, { binding: 5, resource: vDp }, { binding: 6, resource: tVol.createView() }, { binding: 7, resource: sClamp }] });
   bgPost = device.createBindGroup({ layout: pPost.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: ubo } }, { binding: 1, resource: sClamp }, { binding: 2, resource: vRes },
-    { binding: 3, resource: vRay2 }, { binding: 4, resource: vBl[0] }, { binding: 5, resource: vDp }, { binding: 6, resource: vGame }] });
+    { binding: 3, resource: vRay2 }, { binding: 4, resource: vBl[0] }, { binding: 5, resource: vDp }, { binding: 6, resource: vGame }, { binding: 7, resource: tVol.createView() }] });
   bloomPass = []; bloomBG = [];
   // down: res -> b0 -> ... -> b5 ; up: b5 -> b4 (additive) ... -> b0
   for (let i = 0; i < NB; i++) { bloomPass.push({ colorAttachments: [colorAtt(vBl[i], true)] }); bloomBG.push(blitBG(i ? vBl[i - 1] : vRes)); }
@@ -459,6 +459,7 @@ function render() {
   m[60] = SPK[0]; m[61] = SPK[1]; m[62] = SPK[2]; m[64] = SPK[3]; m[65] = SPK[4]; m[66] = SPK[5];
   { const hp = -0.12, c = cos(hp); m[68] = sin(gYaw) * c; m[69] = sin(hp); m[70] = -cos(gYaw) * c; m[71] = 1; }
   crFrame(); // creatures.js: behaviour, level of detail
+  rtfxFrame(UB); // rtfx.js: which simulated ray-traced effects are on, and the glow lights
   Q.writeBuffer(ubo, 0, UB);
   WT[0] = F[TIME]; Q.writeBuffer(uboW, 0, WT);
 
@@ -604,7 +605,7 @@ function frame(now) {
   if (hud) {
     hN++; if (dtr > hMax) hMax = dtr; if (dtr < hMin) hMin = dtr; if (dtr > hPer * 1.5) { hLate++; hTot++; }
     F[HUDT] += dtr / 1000;
-    if (F[HUDT] > 0.5) { info.textContent = `${(hN / F[HUDT]).toFixed(0)} fps  ·  worst frame ${hMax.toFixed(1)} ms  ·  late frames ${hLate} (total ${hTot})  ·  GPU ${F[GPU].toFixed(2)} ms  ·  ${W}x${H} (${W * 100 / DW | 0}%)`; F[HUDT] = 0; hPer = hMin; hN = 0; hMax = 0; hMin = 1e9; hLate = 0; }
+    if (F[HUDT] > 0.5) { info.textContent = `${(hN / F[HUDT]).toFixed(0)} fps  ·  worst frame ${hMax.toFixed(1)} ms  ·  late frames ${hLate} (total ${hTot})  ·  GPU ${F[GPU].toFixed(2)} ms  ·  effects ${rtfxList()}  ·  ${W}x${H} (${W * 100 / DW | 0}%)`; F[HUDT] = 0; hPer = hMin; hN = 0; hMax = 0; hMin = 1e9; hLate = 0; }
   }
 }
 
@@ -615,6 +616,7 @@ const key = (e) => {
   if (c === 'Escape') { ui(!menu); return; }
   if (menu) { if (c === 'Enter' || c === 'Space') { e.preventDefault(); go(); } else if (c === 'KeyZ') { go(); demoStart(); } return; }
   if (e.repeat && !/Arrow|Key[WADQE]|Comma|Period/.test(c)) return;
+  if (e.shiftKey && /^Digit[1-7]$/.test(c)) { rtfxToggle(+c[5] - 1); return; } // rtfx.js: the simulated ray-traced effects
   switch (c) {
     case 'ArrowLeft': case 'KeyA': act('L'); break;
     case 'ArrowRight': case 'KeyD': act('R'); break;

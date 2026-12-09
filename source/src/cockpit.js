@@ -278,7 +278,7 @@ function ckEnd(c) {
 function ckKeys(c) {
   const rows = [['← →  /  A D', 'turn 90°'], ['↑  /  W', 'forward one cell'], ['E  /  Q', 'rise / dive'], ['Space', "take A*'s next step"], ['1  2  3  4', 'h mode: Safe / Bold / None / Tight'], ['[  ]', 'sonar weight w'],
     ['F', 'replay the search step by step'], ['K', 'replay: play / pause'], [',  .', 'replay: one step back / forward'], ['L', 'replay speed 1× / 4× / 16×'], ['<  >', 'replay: to the start / to the end'],
-    ['B', 'compare the h modes (table + routes)'], ['Y', 'h / h* heat map on the maps'], ['Z', 'demo: A* autopilot (any key exits)'], ['J', 'companion fish: lead along the route / swim beside'],
+    ['B', 'compare the h modes (table + routes)'], ['Y', 'h / h* heat map on the maps'], ['Z', 'demo: A* autopilot (any key exits)'], ['J', 'companion fish: lead along the route / swim beside'], ['Shift 1-7', 'ray-traced effects on / off (P: frame time)'],
     ['G', 'show the search'], ['M', 'tactical map'], ['T', 'minimap'], ['R  /  N', 'restart / new sea'], ['drag', 'look around'], ['wheel', 'crosshair distance'], ['C', 'look straight ahead'], ['V', 'sound'], ['Esc', 'menu']];
   const w = 520, h = 64 + rows.length * 26, x = VW / 2 - w / 2, y = VH / 2 - h / 2;
   ckRR(c, x, y, w, h, 14); c.fillStyle = 'rgba(2,14,20,.86)'; c.fill(); c.strokeStyle = 'rgba(127,243,255,.5)'; c.lineWidth = 1; c.stroke();

@@ -789,6 +789,16 @@ const W_CRE = S_B + S_CRI + S_JELLY + S_FISHV + /*wgsl*/`
     lit = mix(lit, base * vec3f(1.15, .75, 1.05) * (A + E * .15) * 1.3, gon * .7);
     al = .04 + .5 * fres + .22 * rim + .16 * canal + .35 * gon;
   } else if (pt.x == 1.) { al = .38; lit *= 1.15; }
+  // rtfx.js effect 4: refraction and translucency. The gel bends the light: the water seen through the bell comes
+  // from a bent ray (an IOR of 1.34; the edges bend it most); and light inside the bell scatters through it, so it
+  // glows from within where it is thick (seen through more gel), brightest round the gonads and the rim
+  if ((u32(g.fx.x) & 8u) != 0u && pt.x < 1.5) {
+    let rv = (i.wp - g.cam.xyz) / dist; let rr = refract(rv, n, 1. / 1.34);
+    let bent = fogIn(i.wp, rr, 18., z, L) - fogIn(i.wp, rv, 18., z, L);
+    let thick = select(.6, (1. - ndv * .6) * (.5 + .5 * ss(1., .3, pt.y)), pt.x == 0.);
+    lit += bent * 1.6 + base * (A * .9 + vec3f(.06, .07, .08)) * thick * .55;
+    al = min(1., al + .1 * thick);
+  }
   let T = exp(-sg(z).g * dist);
   let c = lit * T + fogIn(g.cam.xyz, (i.wp - g.cam.xyz) / dist, dist, z, L) * (1. - T);
   al *= mix(.2, 1., T) * ss(1., 2.6, dist);
