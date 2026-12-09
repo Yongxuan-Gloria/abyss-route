@@ -89,6 +89,8 @@ const ROCKS = []; // x, y, z, radius of every rock mesh big enough to block a na
 const SWARMS = [[-11, -11, -105, 14, 5], [-56, -19, -18, 18, 6], [10, -13, -88, 22, 7], [24, -15, -24, 22, 7], [-18, -12, 4, 14, 6], [30, -14, 30, 16, 6], [36, -12, -70, 22, 8], [-30, -13, -84, 16, 7], [-58, -14, 0, 14, 6], [19, -13, 98, 18, 6], [62, -9, 34, 14, 6]];
 rseed(8);
 for (let i = 0; i < 9; i++) { const a = rnd() * TAU, r = rr(60, 150); SWARMS.push([cos(a) * r, rr(-20, -9), sin(a) * r, 10 + rnd() * 12 | 0, rr(5, 9)]); }
+// dense sponge / coral gardens: x, z, radius, count (makeWorld; the clownfish in friends.js live in them)
+const GARDENS = [[-68, -6, 9, 260], [-66, 6, 7, 160], [16, 72, 7, 200], [-6, 74, 6, 120], [-13, -2, 6, 80], [8, -88, 8, 160], [44, 12, 7, 120], [-62, 22, 6, 140], [-47, 40, 6, 140], [-30, 47, 6, 120], [-12, 48, 5, 100], [14, 28, 6, 140], [28, 45, 6, 120], [-36, -76, 6, 130], [-49, -58, 6, 130], [-58, -38, 6, 120]];
 // Solid meshes that are not part of the density field (the shipwreck, the whale fluke), as capsules in world space:
 // ax, ay, az, bx, by, bz, radius. Creatures keep clear of them (creatures.js crClear); filled in by makeWorld.
 const SETCAPS = [];
@@ -274,7 +276,7 @@ function makeWorld(D, T, flyPts, POSES) {
 
   // dense sponge / coral gardens: x, z, radius, count
   rseed(7);
-  for (const g of [[-68, -6, 9, 260], [-66, 6, 7, 160], [16, 72, 7, 200], [-6, 74, 6, 120], [-13, -2, 6, 80], [8, -88, 8, 160], [44, 12, 7, 120], [-62, 22, 6, 140], [-47, 40, 6, 140], [-30, 47, 6, 120], [-12, 48, 5, 100], [14, 28, 6, 140], [28, 45, 6, 120], [-36, -76, 6, 130], [-49, -58, 6, 130], [-58, -38, 6, 120]]) {
+  for (const g of GARDENS) {
     let made = 0;
     for (let i = 0; i < 400000 && made < g[3]; i++) {
       const k = pickV(), x = T.wp[k], y = T.wp[k + 1], z = T.wp[k + 2];

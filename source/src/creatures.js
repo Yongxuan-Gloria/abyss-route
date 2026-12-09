@@ -22,6 +22,13 @@ const CR_LOD = [4, 10, 25].map((d) => d * CR_LODK);   // metres: < 4 close-up, 4
 const CR_BAND = 0.3;                                  // width of each cross-fade band, as a share of its threshold
 const CR_FAR = 130 * CR_LODK;                         // not drawn beyond this (the fog has swallowed them by then)
 
+// ---------------------------------------------------------------- tuning: lighting of the friendly creatures (stage 7)
+// main.js's post pass only scales the scene by the headlight beam; on its own the blue water light washes the
+// friendly creatures' colours out (orange clownfish, brown turtles, red octopuses), and up close exposure x beam is ~2x
+const FR_HEAD = 0.9;        // white headlight light on them (lamp at the eye: lit where they face it)
+const FR_AMB = 0.35;        // their share of the water's (blue) ambient light
+const FR_LIT = 0.4;         // their light overall, kept lower than the far scenery's or their colours saturate to white
+
 // ---------------------------------------------------------------- tuning: jellyfish (stage 2)
 const JELLY_PER = [5, 15];        // jellyfish per swarm on High (min, max); the swarm's old boulder count sets where
 const JELLY_QK = [1, 0.7, 0.45][LV]; // share of them kept per quality level (High, Medium, Low)
@@ -618,12 +625,14 @@ const FISH_LODS = [
   [5, 5, 0, 1, 1],   // > 25 m: body, tail and dorsal fin
 ];
 const fishProf = (u) => { const b = pow(sin(PI * min(1, pow(u, 0.62))), 0.75); return [0.168 * b + 0.026 * u * u, 0.064 * b + 0.009 * u * u]; };
-function meshFishL(lv) {
-  const [N, SD, ER, FSG, TS] = FISH_LODS[lv], m = new Mesh(), x0 = 0.5, x1 = -0.33, rings = [];
-  const U = (x) => clamp((x0 - x) / (x0 - x1), 0, 1), top = (x) => fishProf(U(x))[0] - 0.012 * (1 - U(x)), bot = (x) => -fishProf(U(x))[0] * 0.88 - 0.012 * (1 - U(x));
+// cl: the clownfish shape (friends.js): a deeper, rounder body, rounded fins, a rounded tail instead of a fork, and
+// the dorsal fin notched between its spiny and soft parts
+function meshFishL(lv, cl = false) {
+  const [N, SD, ER, FSG, TS] = FISH_LODS[lv], m = new Mesh(), x0 = 0.5, x1 = -0.33, rings = [], KH = cl ? 1.4 : 1, KW = cl ? 1.2 : 1;
+  const U = (x) => clamp((x0 - x) / (x0 - x1), 0, 1), top = (x) => fishProf(U(x))[0] * KH - 0.012 * (1 - U(x)), bot = (x) => -fishProf(U(x))[0] * 0.88 * KH - 0.012 * (1 - U(x));
   const nose = m.v(x0 + 0.012, -0.012, 0, 0.1);
   for (let i = 1; i <= N; i++) {
-    const u = i / N, x = x0 + (x1 - x0) * u, [h, w] = fishProf(u), r = [];
+    const u = i / N, x = x0 + (x1 - x0) * u, [h0, w0] = fishProf(u), h = h0 * KH, w = w0 * KW, r = [];
     for (let k = 0; k < SD; k++) { const a = k / SD * TAU, sy = sin(a), cy = cos(a); r.push(m.v(x, sy * h * (sy > 0 ? 1 : 0.88) - 0.012 * (1 - u), cy * w, 0.1)); }
     rings.push(r);
   }
@@ -637,17 +646,20 @@ function meshFishL(lv) {
   };
   const nT = max(2, FSG * 2), nS = max(1, FSG >> 1);
   // dorsal fin: tall in front, swept back
-  memb((t) => { const x = 0.2 - 0.32 * t; return [x, top(x) - 0.006, 0]; }, (t) => { const x = 0.2 - 0.32 * t; return [x - 0.07 * sin(PI * t), top(x) + 0.105 * sin(PI * pow(t, 0.55)), 0]; }, nT, nS, 0.4);
+  if (cl) memb((t) => { const x = 0.24 - 0.42 * t; return [x, top(x) - 0.006, 0]; }, (t) => { const x = 0.24 - 0.42 * t; return [x - 0.03 * sin(PI * t), top(x) + 0.085 * pow(sin(PI * pow(t, 0.8)), 0.6) * (1 - 0.45 * exp(-pow((t - 0.42) / 0.09, 2))), 0]; }, nT + 2, nS, 0.4);
+  else memb((t) => { const x = 0.2 - 0.32 * t; return [x, top(x) - 0.006, 0]; }, (t) => { const x = 0.2 - 0.32 * t; return [x - 0.07 * sin(PI * t), top(x) + 0.105 * sin(PI * pow(t, 0.55)), 0]; }, nT, nS, 0.4);
   if (lv < 3) {
     // anal fin, pectoral fins (they scull), pelvic fins up close
-    memb((t) => { const x = -0.06 - 0.15 * t; return [x, bot(x) + 0.006, 0]; }, (t) => { const x = -0.06 - 0.15 * t; return [x - 0.04 * sin(PI * t), bot(x) - 0.055 * sin(PI * pow(t, 0.6)), 0]; }, nT, nS, 0.4);
+    const af = cl ? 0.075 : 0.055;
+    memb((t) => { const x = -0.06 - 0.15 * t; return [x, bot(x) + 0.006, 0]; }, (t) => { const x = -0.06 - 0.15 * t; return [x - 0.04 * sin(PI * t), bot(x) - af * pow(sin(PI * pow(t, 0.6)), cl ? 0.6 : 1), 0]; }, nT, nS, 0.4);
     for (const sg of [1, -1]) {
       memb((t) => [0.31 - 0.05 * t, -0.03 - 0.02 * t, sg * 0.052], (t) => [0.31 - 0.05 * t - 0.12 - 0.03 * t, -0.06 - 0.03 * t, sg * (0.11 - 0.02 * t)], max(1, FSG), nS, -0.4);
       if (lv < 2) memb((t) => [0.17 - 0.05 * t, bot(0.17) + 0.01, sg * (0.012 + 0.006 * t)], (t) => [0.17 - 0.05 * t - 0.07, bot(0.17) - 0.035 + 0.01 * t, sg * (0.03 + 0.01 * t)], max(1, FSG >> 1), 1, 0.4);
     }
   }
   // forked tail: two lobes, each between its leading edge and the fork's inner edge
-  for (const sg of [1, -1]) memb((t) => [x1 + 0.01 - 0.14 * t - 0.11 * t * t * t, sg * (0.04 * t + 0.19 * t * t * t * t), 0], (t) => [x1 + 0.01 - 0.25 * t, sg * (0.03 + 0.2 * pow(t, 0.9)), 0], max(2, TS * 2), max(1, TS >> 1), 0.6);
+  if (cl) memb((t) => [x1 + 0.01, -0.035 + 0.07 * t, 0], (t) => [x1 - 0.13 - 0.05 * sin(PI * t), -0.12 + 0.24 * t, 0], max(3, TS * 2), max(1, TS >> 1), 0.6); // rounded fan
+  else for (const sg of [1, -1]) memb((t) => [x1 + 0.01 - 0.14 * t - 0.11 * t * t * t, sg * (0.04 * t + 0.19 * t * t * t * t), 0], (t) => [x1 + 0.01 - 0.25 * t, sg * (0.03 + 0.2 * pow(t, 0.9)), 0], max(2, TS * 2), max(1, TS >> 1), 0.6);
   // eyes: domes standing a little out of the head
   if (ER) for (const sg of [1, -1]) {
     const cx = 0.385, cy = 0.03, cz = sg * 0.046, r = 0.026, NA = ER * 3, ap = m.v(cx, cy, cz + sg * r, 0.9);
@@ -735,6 +747,8 @@ fn jGon(op: vec3f, d: f32) -> f32 {
 `;
 // fish vertex shader: shared by the fish, the companion and the clownfish (friends.js), and their glow passes
 const S_FISHV = /*wgsl*/`
+// the headlight's white light on the friendly creatures
+fn hlW(n: vec3f, V: vec3f) -> vec3f { return vec3f(1., .95, .86) * (.25 + .75 * sat(dot(n, V))) * ${FR_HEAD}; }
 // fish: a = position, length scale; b = heading, tail-beat phase; c = seed (species in the integer part), fright,
 // mesh level, tail swing; d = dither range
 struct FO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
@@ -804,6 +818,15 @@ const W_CRE = S_B + S_CRI + S_JELLY + S_FISHV + /*wgsl*/`
     let qe = vec2f(p.x * 55., p.y * 55. + floor(p.x * 55.) * .5); let fe = abs(fract(qe) - .5);
     alb *= 1. - .22 * ss(.36, .5, max(fe.x, fe.y)) * ss(.6, .1, lv) * ss(.35, .2, p.x) * ss(-.33, -.2, p.x);
     alb *= 1. - .5 * ss(.006, .0, abs(p.y + .012 - (p.x - .45) * .25)) * ss(.44, .49, p.x);
+    // the clownfish (friends.js): orange, three white bands edged in black (behind the eye, the middle with a bump
+    // forward at the top, the root of the tail)
+    if (sp == 4.) {
+      let d = min(min(abs(p.x - .29 - 1.2 * p.y * p.y) - .036, abs(p.x - .25 * max(p.y, 0.)) - .044), abs(p.x + .29) - .022);
+      alb = vec3f(1., .27, .0) * mix(.82, 1.05, up);
+      alb = mix(alb, vec3f(.012), ss(.016, .007, d));
+      alb = mix(alb, vec3f(.93, .93, .9), ss(.0, -.004, d));
+      spec = .45;
+    }
     // far levels have no eye domes: a painted eye
     if (lv > 1.5) { alb = mix(alb, vec3f(.02), ss(.032, .02, length(vec2f(p.x - .385, p.y - .03)))); }
   } else if (i.u > .8) {
@@ -817,11 +840,17 @@ const W_CRE = S_B + S_CRI + S_JELLY + S_FISHV + /*wgsl*/`
     else if (i.u < -.2) { ray = .5 + .5 * sin(atan2(p.y + .03, p.x - .31) * 30.); }
     alb = finc * (1. - .3 * ray * ss(2.5, 1., lv)) * mix(1., .8, up);
     trn = .8; spec = .3;
+    if (sp == 4.) { // clownfish fins: orange, the dorsal, anal and tail fins edged in black
+      alb = vec3f(.95, .36, .04) * (1. - .25 * ray * ss(2.5, 1., lv));
+      if (i.u > -.2) { alb = mix(alb, vec3f(.01), sat(ss(.27, .31, abs(p.y)) + ss(-.45, -.5, p.x))); }
+      trn = .5;
+    }
   }
   let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .05);
   let ca = caus(i.wp, dist);
   let ndl = dot(n, L); let H = normalize(V + L);
-  var c = alb * (E * (.2 + .8 * sat(ndl)) * (.45 + ca) + amb(i.wp, n, vv.g, z) * 1.1);
+  let fr = sp >= 3.; // the companion and the clownfish (friends.js): lit by the headlight's white light (FR_*)
+  var c = alb * (E * (.2 + .8 * sat(ndl)) * (.45 + ca) + amb(i.wp, n, vv.g, z) * select(1.1, ${FR_AMB}, fr) + select(vec3f(0.), hlW(n, V), fr));
   c += alb * trn * (E * pow(sat(dot(-V, L)), 2.) * .8 + amb(i.wp, -n, vv.g, z) * .4);
   c += E * pow(sat(dot(n, H)), 24.) * .9 * spec + vec3f(.3, .6, .7) * pow(1. - sat(dot(n, V)), 3.) * .25 * vv.g;
   // scales, up close: each one tilts its own way; some flash in the sunlight, and in the headlight (lit from the eye)
@@ -831,6 +860,7 @@ const W_CRE = S_B + S_CRI + S_JELLY + S_FISHV + /*wgsl*/`
     let gl = step(.5, h) * (1. - .5 * up) * ss(1.5, .5, lv);
     c += (E * pow(sat(dot(tn, H)), 60.) * 3. + vec3f(.55, .75, .9) * pow(sat(dot(tn, V)), 40.) * .35) * gl;
   }
+  c *= select(1., ${FR_LIT}, fr);
   let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
   return fin(fog(c, i.wp, z));
 }

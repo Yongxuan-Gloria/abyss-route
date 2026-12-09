@@ -11,17 +11,6 @@ const FD_KEEP_ANG = 0.2;    // radians: nothing friendly swims closer than this 
 const FD_KEEP_MARK = 3;     // how many route markers ahead keep a clear line of sight...
 const FD_KEEP_MR = 0.75;    // ...this wide (m, plus the creature's own radius)
 
-const FD_HEAD = 0.9;        // white headlight light on the friendly creatures (main.js's post pass only scales the
-                            // scene by the beam; without this, the blue water light alone washes their colours out)
-const FD_AMB = 0.35;        // and their share of the water's (blue) ambient light
-const FD_LIT = 0.3;         // overall: up close in the beam the post pass's exposure x headlight is ~2x, so their
-                            // light is kept lower than the far scenery's or their colours saturate to white
-
-// WGSL shared by the friendly creatures' shaders: the headlight's white light (lamp at the eye: lit where they face it)
-const FD_WGSL = /*wgsl*/`
-fn hlW(n: vec3f, V: vec3f) -> vec3f { return vec3f(1., .95, .86) * (.25 + .75 * sat(dot(n, V))) * ${FD_HEAD}; }
-`;
-
 // ---------------------------------------------------------------- shared helpers
 // fdKeep(x, y, z, r): the push (into FDK) that moves a creature of radius r at x, y, z out of the middle of the view
 // and off the lines of sight to the next route markers; 0 when it is clear of them.
@@ -363,7 +352,7 @@ function meshTurtle(lv) {
 }
 const ss01 = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
 
-const TURTLE = crSpecies('turtle', 3, meshTurtle, { vs: 'vsTurtle', fs: 'fsTurtle', wgsl: FD_WGSL + /*wgsl*/`
+const TURTLE = crSpecies('turtle', 3, meshTurtle, { vs: 'vsTurtle', fs: 'fsTurtle', wgsl: /*wgsl*/`
 // turtle: a = position, shell length; b = heading, flipper phase; c = seed, bank, mesh level, head turn; d = dither
 struct TO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
   @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
@@ -462,10 +451,10 @@ fn scute(p: vec3f) -> vec3f {
   let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .05);
   let ca = caus(i.wp, dist);
   let H = normalize(V + L);
-  var c = alb * (E * (.15 + .85 * sat(dot(n, L))) * (.45 + ca) + amb(i.wp, n, vv.g, z) * ${FD_AMB} + side(i.wp, n, 1., z) * .3 + hlW(n, V));
+  var c = alb * (E * (.15 + .85 * sat(dot(n, L))) * (.45 + ca) + amb(i.wp, n, vv.g, z) * ${FR_AMB} + side(i.wp, n, 1., z) * .3 + hlW(n, V));
   c += E * pow(sat(dot(n, H)), gloss) * spec * .6 + vec3f(.25, .5, .6) * pow(1. - sat(dot(n, V)), 3.) * .2 * vv.g;
   c += alb * vec3f(.5, .7, .8) * pow(sat(dot(n, V)), 30.) * spec * .3; // wet sheen in the headlight
-  c *= ${FD_LIT};
+  c *= ${FR_LIT};
   let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
   return fin(fog(c, i.wp, z));
 }
@@ -526,4 +515,196 @@ fn scute(p: vec3f) -> vec3f {
       crPut(TURTLE, i, P[p], P[p + 1], P[p + 2], s * 1.1);
     }
   },
+});
+
+// ================================================================ clownfish and their anemones
+// In the coral gardens (world.js GARDENS) a few sea anemones sit on the floor, each with two or three clownfish.
+// They potter about over their anemone and swim out a little way now and then. When the submarine comes close they
+// dive into the tentacles and hide; while it stays, every few seconds one peeks out towards it, then darts back.
+// ---------------------------------------------------------------- tuning
+const CLOWN_HOMES = [10, 7, 4][LV];  // anemones with clownfish per quality level (High, Medium, Low)
+const CLOWN_PER = [2, 3];      // clownfish per anemone (min, max)
+const CLOWN_SIZE = [0.14, 0.19]; // length scale (the fish mesh is ~1.08 long)
+const ANEM_SIZE = [0.38, 0.55];  // anemone radius, tentacle tips included (m)
+const CLOWN_ROAM = [0.15, 0.55]; // pottering about: metres over the anemone (min, max)...
+const CLOWN_OUT = [0.6, 1.2];    // ...and the way out now and then (m)
+const CLOWN_SHY = 5;          // metres: the submarine closer than this, they hide...
+const CLOWN_SAFE = 7;         // ...and come out again once it is farther than this
+const CLOWN_PEEK = [2.5, 5];  // seconds between peeks while it stays close...
+const CLOWN_PEEKD = [0.35, 0.6]; // ...how far out towards it a peek goes (m)...
+const CLOWN_PEEKT = 1.1;      // ...and how long it looks (s)
+const CLOWN_SPRING = 5;       // spring rate (1/s): small fish, quick
+const CLOWN_ACC = 4;          // most acceleration (m/s²)
+const CLOWN_CLEAR = 0.08;     // open water kept round them (m): they live right down on the reef
+
+const CLMAX = 30, ANMAX = 10;
+const ANM = { P: new Float64Array(ANMAX * 3), N: new Float64Array(ANMAX * 3), R: new Float64Array(ANMAX), seed: new Float64Array(ANMAX), hide: new Float64Array(ANMAX), shy: new Uint8Array(ANMAX), n: 0 };
+const CLF = { P: new Float64Array(CLMAX * 3), V: new Float64Array(CLMAX * 3), H: new Float64Array(CLMAX * 3), T: new Float64Array(CLMAX * 3),
+  home: new Int32Array(CLMAX), next: new Float64Array(CLMAX), peek: new Float64Array(CLMAX), tail: new Float64Array(CLMAX), sz: new Float64Array(CLMAX), seed: new Float64Array(CLMAX), n: 0 };
+CR_INIT.push(() => {
+  rseed(730);
+  // one anemone per garden, the gardens taken in a fixed shuffled order; a flat open spot near the garden's middle
+  const order = GARDENS.map((g, i) => [rnd(), i]).sort((a, b) => a[0] - b[0]);
+  for (const [, gi] of order) {
+    if (ANM.n >= CLOWN_HOMES) break;
+    const [gx, gz, gr] = GARDENS[gi];
+    for (let tr = 0; tr < 40; tr++) {
+      const a = rnd() * TAU, r = sqrt(rnd()) * gr * 0.6, x = gx + cos(a) * r, z = gz + sin(a) * r, y = fdFloor(x, -12, z);
+      if (!(y === y) || y < -54) continue;
+      crAway(x, y + 0.2, z); if (CRG[1] < 0.65) continue;          // flat enough
+      if (crClear(x, y + 1.2, z) < 0.8) continue;                  // open water over it to swim out into
+      const k = ANM.n++; ANM.P.set([x, y - 0.03, z], k * 3); ANM.N.set([CRG[0], CRG[1], CRG[2]], k * 3); ANM.R[k] = rr(ANEM_SIZE[0], ANEM_SIZE[1]); ANM.seed[k] = rnd();
+      const nf = CLOWN_PER[0] + (rnd() * (CLOWN_PER[1] - CLOWN_PER[0] + 1) | 0) - (LV > 0 && rnd() < 0.5 ? 1 : 0);
+      for (let f = 0; f < max(1, nf) && CLF.n < CLMAX; f++) {
+        const i = CLF.n++; CLF.home[i] = k; CLF.sz[i] = rr(CLOWN_SIZE[0], CLOWN_SIZE[1]); CLF.seed[i] = 4 + rnd() * 0.999; CLF.next[i] = rnd() * 3; CLF.tail[i] = rnd() * TAU;
+        CLF.P.set([x + rr(-0.2, 0.2), y + 0.3, z + rr(-0.2, 0.2)], i * 3); CLF.T.set([x, y + 0.3, z], i * 3); CLF.H.set([1, 0, 0], i * 3);
+      }
+      break;
+    }
+  }
+});
+const CLOWN = crSpecies('clownfish', CLMAX, (lv) => meshFishL(lv, true), { vs: 'vsFish', fs: 'fsFish',
+  put(i, a, o, k) {
+    const p = i * 3, v = hypot(CLF.V[p], CLF.V[p + 1], CLF.V[p + 2]);
+    a[o] = CLF.P[p]; a[o + 1] = CLF.P[p + 1]; a[o + 2] = CLF.P[p + 2]; a[o + 3] = CLF.sz[i];
+    a[o + 4] = CLF.H[p]; a[o + 5] = CLF.H[p + 1]; a[o + 6] = CLF.H[p + 2]; a[o + 7] = CLF.tail[i];
+    a[o + 8] = CLF.seed[i]; a[o + 9] = min(1, v * 2); a[o + 10] = k; a[o + 11] = 0.16 + min(0.2, v * 0.4);
+  },
+  step(dt, t) {
+    const cx = CRC[0], cy = CRC[1], cz = CRC[2];
+    // each anemone: is the submarine close enough to frighten its fish? (and its tentacles close up a little)
+    for (let k = 0; k < ANM.n; k++) {
+      const d = hypot(ANM.P[k * 3] - cx, ANM.P[k * 3 + 1] - cy, ANM.P[k * 3 + 2] - cz);
+      ANM.shy[k] = d < CLOWN_SHY ? 1 : d > CLOWN_SAFE ? 0 : ANM.shy[k];
+      ANM.hide[k] += (ANM.shy[k] - ANM.hide[k]) * min(1, dt * 2);
+    }
+    for (let i = 0; i < CLF.n; i++) {
+      const p = i * 3, k = CLF.home[i], ap = k * 3, P = CLF.P, V = CLF.V, T = CLF.T, R = ANM.R[k];
+      const ax = ANM.P[ap], ay = ANM.P[ap + 1], az = ANM.P[ap + 2], nx = ANM.N[ap], ny = ANM.N[ap + 1], nz = ANM.N[ap + 2];
+      let look = false;
+      if (ANM.shy[k]) {
+        // hiding down in the tentacles; now and then one peeks out towards the submarine
+        if (t > CLF.next[i]) { CLF.peek[i] = t + CLOWN_PEEKT; CLF.next[i] = t + CLOWN_PEEKT + rr(CLOWN_PEEK[0], CLOWN_PEEK[1]); }
+        const tx = ax + nx * R * 0.35, ty = ay + ny * R * 0.35, tz = az + nz * R * 0.35;
+        if (t < CLF.peek[i]) {
+          let dx = cx - tx, dy = cy - ty, dz = cz - tz; const dl = hypot(dx, dy, dz) || 1, e = CLOWN_PEEKD[0] + (CLOWN_PEEKD[1] - CLOWN_PEEKD[0]) * fract(CLF.seed[i] * 7);
+          T[p] = tx + dx / dl * e; T[p + 1] = ty + dy / dl * e + 0.1; T[p + 2] = tz + dz / dl * e; look = true;
+        } else { const a = CLF.seed[i] * 40 + t * 0.3; T[p] = tx + cos(a) * R * 0.25; T[p + 1] = ty; T[p + 2] = tz + sin(a) * R * 0.25; }
+      } else if (t > CLF.next[i]) {
+        // pottering about over the anemone; once in a while further out
+        const far = rnd() < 0.25, a = rnd() * TAU, r = far ? rr(CLOWN_OUT[0], CLOWN_OUT[1]) : rr(0, R * 0.9), h = far ? rr(0.2, 0.8) : rr(CLOWN_ROAM[0], CLOWN_ROAM[1]);
+        T[p] = ax + cos(a) * r + nx * h; T[p + 1] = ay + ny * h; T[p + 2] = az + sin(a) * r + nz * h;
+        CLF.next[i] = t + (far ? rr(1.5, 3) : rr(1, 3.5));
+      }
+      fdSpring(P, V, p, T[p], T[p + 1], T[p + 2], CLOWN_SPRING, CLOWN_ACC, dt);
+      // never into the reef
+      const c = crClear(P[p], P[p + 1], P[p + 2]);
+      if (c < CLOWN_CLEAR) { crAway(P[p], P[p + 1], P[p + 2]); const e = CLOWN_CLEAR - c; P[p] += CRG[0] * e; P[p + 1] += CRG[1] * e; P[p + 2] += CRG[2] * e; const vn = V[p] * CRG[0] + V[p + 1] * CRG[1] + V[p + 2] * CRG[2]; if (vn < 0) { V[p] -= CRG[0] * vn; V[p + 1] -= CRG[1] * vn; V[p + 2] -= CRG[2] * vn; } }
+      // heading: the way it swims; slow, it turns about (peeking: it faces the submarine)
+      const sp = hypot(V[p], V[p + 1], V[p + 2]);
+      if (look) fdTurn(CLF.H, p, cx - P[p], (cy - P[p + 1]) * 0.3, cz - P[p + 2], min(1, dt * 6), 0.5);
+      else if (sp > 0.08) fdTurn(CLF.H, p, V[p], V[p + 1], V[p + 2], min(1, dt * 6), 0.5);
+      else fdTurn(CLF.H, p, CLF.H[p] + sin(t * 0.7 + CLF.seed[i] * 30) * 0.05, 0, CLF.H[p + 2] + cos(t * 0.7 + CLF.seed[i] * 30) * 0.05, min(1, dt * 2), 0.5);
+      CLF.tail[i] = (CLF.tail[i] + dt * (6 + sp * 25)) % TAU;
+      crPut(CLOWN, i, P[p], P[p + 1], P[p + 2], CLF.sz[i] * 0.6);
+    }
+  },
+});
+
+// ---------------------------------------------------------------- anemone mesh
+// Radius 1 (tentacle tips), y up along the floor's normal, the foot sunk in. aux: 0.1 column, 0.2 oral disc,
+// -0.1 .. -1 tentacles (root .. tip). Levels: [column sides, tentacles, their segments, their sides]
+const ANEM_LODS = [[20, 64, 6, 5], [14, 32, 4, 4], [10, 14, 2, 3], [8, 0, 0, 0]];
+function meshAnemone(lv) {
+  const [CS, TN, TK, TS] = ANEM_LODS[lv], m = new Mesh();
+  // column, flaring into the disc's rim; the disc dips to the mouth
+  const prof = [[0.34, -0.15], [0.33, 0.0], [0.3, 0.08], [0.34, 0.16], [0.37, 0.21], [0.25, 0.2], [0.1, 0.17], [0.0, 0.15]];
+  let prev = null;
+  for (let j = 0; j < prof.length; j++) {
+    const [r, y] = prof[j], cur = [];
+    for (let k = 0; k < CS; k++) { const a = k / CS * TAU; cur.push(m.v(cos(a) * r, y, sin(a) * r, j < 4 ? 0.1 : 0.2)); }
+    if (prev) for (let k = 0; k < CS; k++) { const k2 = (k + 1) % CS; m.quad(prev[k], prev[k2], cur[k2], cur[k]); }
+    prev = cur;
+  }
+  // tentacles: in rings on the disc, the inner ones more upright; a bubble at each tip
+  rseed(740);
+  for (let n = 0; n < TN; n++) {
+    const f = (n + 0.5) / TN, r = 0.12 + 0.24 * sqrt(f), a = n * 2.39996 + rr(-0.1, 0.1), up = 0.95 - 0.6 * (r - 0.12) / 0.24, L = rr(0.5, 0.68);
+    const ox = cos(a), oz = sin(a), pts = [];
+    for (let j = 0; j <= TK; j++) { const t = j / TK, e = 1 - up; pts.push([ox * (r + L * t * (e + 0.25 * t)), 0.2 + L * t * (up - 0.15 * t * t), oz * (r + L * t * (e + 0.25 * t))]); }
+    let pr = null;
+    for (let j = 0; j <= TK; j++) {
+      const t = j / TK, [px, py, pz] = pts[j], q = pts[min(TK, j + 1)], o = pts[max(0, j - 1)];
+      let tx = q[0] - o[0], ty = q[1] - o[1], tz = q[2] - o[2]; const tl = hypot(tx, ty, tz) || 1; tx /= tl; ty /= tl; tz /= tl;
+      let sx = -tz, sz = tx; const sl = hypot(sx, sz) || 1; sx /= sl; sz /= sl; const ux = ty * sz, uy = tz * sx - tx * sz, uz = -ty * sx;
+      const rad = 0.032 * (1 - 0.3 * t) + 0.022 * ss01((t - 0.7) / 0.25) * (TK > 2 ? 1 : 0.5), cur = [];
+      for (let k = 0; k < TS; k++) { const b = k / TS * TAU; cur.push(m.v(px + (sx * cos(b) + ux * sin(b)) * rad, py + uy * sin(b) * rad, pz + (sz * cos(b) + uz * sin(b)) * rad, -(0.1 + 0.9 * t))); }
+      if (pr) for (let k = 0; k < TS; k++) { const k2 = (k + 1) % TS; m.quad(pr[k], cur[k], cur[k2], pr[k2]); }
+      pr = cur;
+    }
+    const e = pts[TK], tip = m.v(e[0] * 1.02, e[1] + 0.03, e[2] * 1.02, -1); for (let k = 0; k < TS; k++) m.tri(pr[k], tip, pr[(k + 1) % TS]);
+  }
+  return m;
+}
+const S_ANEM = /*wgsl*/`
+// anemone: a = position, radius; b = up (the floor's normal), spin; c = seed, hiding (0..1), mesh level; d = dither
+struct AO_ { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f,
+  @location(3) @interpolate(flat) k: vec4f, @location(4) @interpolate(flat) fd: vec2f, @location(5) u: f32 };
+@vertex fn vsAnem(i: CVI) -> AO_ {
+  var o: AO_;
+  var l = i.p; let u = i.n.w; let t = g.cam.w; let sd = i.c.x;
+  if (u < 0.) {
+    // the tentacles sway in the swell (more towards the tips, each its own way), and draw in while the fish hide
+    let tt = (-u - .1) / .9; let ph = dot(i.p.xz, vec2f(7.3, 5.1)) + sd * 20.;
+    let w = tt * tt;
+    l.x += (sin(t * .9 + ph) + .4 * sin(t * 2.3 + ph * 1.7)) * .09 * w + sin(t * .5 + sd * 9.) * .06 * w;
+    l.z += (cos(t * .75 + ph * 1.3) + .4 * cos(t * 2.1 + ph * 2.1)) * .09 * w;
+    let h = i.c.y * tt; l.x *= 1. - .3 * h; l.z *= 1. - .3 * h; l.y -= .12 * h;
+  }
+  let Y = normalize(i.b.xyz); let X0 = normalize(cross(Y, vec3f(0., 0., 1.)) + vec3f(1e-5, 0., 0.)); let Z0 = cross(X0, Y);
+  let cs = cos(i.b.w); let sn = sin(i.b.w); let X = X0 * cs + Z0 * sn; let Z = Z0 * cs - X0 * sn;
+  let w = i.a.xyz + (X * l.x + Y * l.y + Z * l.z) * i.a.w;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = X * i.n.x + Y * i.n.y + Z * i.n.z; o.op = i.p; o.k = i.c; o.fd = i.d.xy; o.u = u;
+  return o;
+}
+// colours by seed: [column, tentacle, tip] (magenta, green bubble-tip, rose)
+fn anCol(s: f32, part: f32) -> vec3f {
+  let v = floor(fract(s * 3.7) * 3.);
+  if (v < 1.) { return select(select(vec3f(.85, .45, .95), vec3f(.55, .12, .5), part < 1.5), vec3f(.35, .08, .2), part < .5); }
+  if (v < 2.) { return select(select(vec3f(.9, .35, .75), vec3f(.25, .55, .3), part < 1.5), vec3f(.3, .2, .12), part < .5); }
+  return select(select(vec3f(1., .75, .6), vec3f(.85, .35, .3), part < 1.5), vec3f(.5, .15, .1), part < .5);
+}
+`;
+const ANEM = crSpecies('anemone', ANMAX, meshAnemone, { vs: 'vsAnem', fs: 'fsAnem', fsGlow: 'fsAnemG', wgsl: S_ANEM + /*wgsl*/`
+@fragment fn fsAnem(i: AO_, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  let n0 = normalize(i.n); let n = select(-n0, n0, ff);
+  let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp); let dist = length(g.cam.xyz - i.wp); let z = zone(i.wp);
+  var alb = anCol(i.k.x, 0.); var trn = 0.;
+  if (i.u < 0.) { let tt = (-i.u - .1) / .9; alb = mix(anCol(i.k.x, 1.), anCol(i.k.x, 2.), ss(.6, .95, tt)); trn = .6; }
+  else if (i.u > .15) { alb = mix(anCol(i.k.x, 1.) * .6, vec3f(.9, .8, .6), ss(.05, .0, length(i.op.xz)) * .6); }
+  else { alb *= (.75 + .15 * sin(atan2(i.op.z, i.op.x) * 24.)) * (.7 + .3 * ss(-.1, .15, i.op.y)); } // the column: ridged, darker at the foot
+  let E = sunE(i.wp.y, z) * shadow1(i.wp + n * .05); let ca = caus(i.wp, dist);
+  var c = alb * (E * (.2 + .8 * sat(dot(n, L))) * (.45 + ca) + amb(i.wp, n, .6, z) * ${FR_AMB} + hlW(n, V));
+  c += alb * trn * (E * pow(sat(dot(-V, L)), 2.) * .5 + hlW(-n, V) * .3);
+  c += E * pow(sat(dot(n, normalize(V + L))), 30.) * .3;
+  c *= ${FR_LIT};
+  let nz = ign(i.cp.xy); if (nz < i.fd.x || nz >= i.fd.y) { discard; }
+  return fin(fog(c, i.wp, z));
+}
+`, wgslG: S_ANEM + /*wgsl*/`
+// the tentacle tips fluoresce faintly in the dark
+@fragment fn fsAnemG(i: AO_) -> @location(0) vec4f {
+  let vd = dot(i.wp - g.cam.xyz, g.fwd.xyz); let vis = crVis(i.cp, vd); let nz = ign(i.cp.xy);
+  if (vis <= 0. || nz < i.fd.x || nz >= i.fd.y || i.u > -.7) { discard; }
+  let tt = (-i.u - .1) / .9; let dist = length(g.cam.xyz - i.wp);
+  let e = ss(.75, .98, tt) * (.7 + .3 * sin(g.cam.w * .8 + i.k.x * 30.)) * (1. - .6 * i.k.y);
+  return vec4f(anCol(i.k.x, 2.) * e * .12 * vis * exp(-.04 * dist), 0.);
+}
+`,
+  put(k, a, o, lv) {
+    a[o] = ANM.P[k * 3]; a[o + 1] = ANM.P[k * 3 + 1]; a[o + 2] = ANM.P[k * 3 + 2]; a[o + 3] = ANM.R[k];
+    a[o + 4] = ANM.N[k * 3]; a[o + 5] = ANM.N[k * 3 + 1]; a[o + 6] = ANM.N[k * 3 + 2]; a[o + 7] = ANM.seed[k] * 40;
+    a[o + 8] = ANM.seed[k]; a[o + 9] = ANM.hide[k]; a[o + 10] = lv; a[o + 11] = 0;
+  },
+  step() { for (let k = 0; k < ANM.n; k++) crPut(ANEM, k, ANM.P[k * 3], ANM.P[k * 3 + 1] + ANM.R[k] * 0.3, ANM.P[k * 3 + 2], ANM.R[k]); },
 });
