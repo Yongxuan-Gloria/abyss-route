@@ -23,7 +23,7 @@ The game turns the main lesson of A\* into something you can see: **the heuristi
 | Admissible heuristic → optimal route | **Safe** mode: route cost always equals h\* |
 | Overestimating heuristic → suboptimal route | **Bold** mode: fewer nodes, but a more expensive route, flagged on screen |
 | h = 0 is Dijkstra | **None** mode: same optimal route, the most nodes expanded |
-| A better admissible h prunes more | **Tight** mode: same optimal route as Safe, about 24% fewer nodes |
+| A better admissible h prunes more | **Tight** mode: same optimal route as Safe, about 23% fewer nodes |
 | How A\* grows its frontier | **Replay** (`F`) steps through the search one expansion at a time |
 | The cost function shapes the route | The **sonar weight** dial trades fuel against detection risk |
 
@@ -35,20 +35,20 @@ Measured on sea #1 with sonar weight w = 3:
 
 | Heuristic | h | Route cost | Nodes expanded | Outcome |
 |---|---|---|---|---|
-| **Safe** | 0.5 × Manhattan | **36.5** (= h\*) | 3,506 | Optimal; 37 moves |
-| **Tight** | per-axis Manhattan × cheapest step | **36.5** | 2,676 | Optimal, with 24% fewer nodes than Safe |
+| **Safe** | 0.5 × Manhattan | **36.5** (= h\*) | 3,479 | Optimal; 37 moves |
+| **Tight** | per-axis Manhattan × cheapest step | **36.5** | 2,676 | Optimal, with 23% fewer nodes than Safe |
 | **Bold** | 2 × Manhattan | 42 | **159** | 5.5 above optimal; flagged as an overestimate |
-| **None** (Dijkstra) | 0 | **36.5** | 5,196 | Optimal, with the most work |
+| **None** (Dijkstra) | 0 | **36.5** | 5,168 | Optimal, with the most work |
 
 Press `B` in the game to see this table for the current sea and w, with all four routes drawn on the maps.
 
 **What this shows**
 
-- **Safe, Tight and None find the same optimal route,** but Safe expands about 33% fewer nodes than None, and Tight about 49% fewer. A\* with a consistent heuristic never does more work than Dijkstra.
+- **Safe, Tight and None find the same optimal route,** but Safe expands about 33% fewer nodes than None, and Tight about 48% fewer. A\* with a consistent heuristic never does more work than Dijkstra.
 - **Bold is fast but wrong.** By overestimating, it expands only 159 nodes but returns a route 5.5 units more expensive. An overestimate buys speed at the cost of the guarantee.
 - **Safe is a cautious estimate.** 0.5 × Manhattan is well below the true cost in most of the sea, which is why it still expands thousands of nodes. **Tight** shows what a better admissible estimate buys: each axis is priced at the cheapest move this sea allows in that direction (0.5 only where a current helps), so h is closer to h\* and A\* prunes more.
 
-**The cost function matters too.** With w = 0, sonar costs nothing, so the cheapest route (34 fuel) cuts straight through 14 sonar cells, and following it fails at the third detection. From w = 1 up, A\* steers around the sonar for 2.5 more fuel (36.5, no sonar cells).
+**The cost function matters too.** With w = 0, sonar costs nothing. Searched over cells alone, the cheapest route (34 fuel) cuts straight through 14 sonar cells, and following it fails at the third detection: the planner priced detections but did not know they end the mission. A\* now searches over (cell, detections so far), and a move that would be the third detection is not in the graph, so even at w = 0 it returns a route that can be flown: 36.5 fuel on sea #1. From w = 1 up, w only decides how much fuel a detection is worth avoiding; whether the route survives no longer depends on it. Following the advice at w = 0 delivered the cargo on all 60 runs we tried (seas 2 to 21, with Safe, Bold and Tight).
 
 ---
 
@@ -68,6 +68,7 @@ We love games and were drawn to the idea of exploring the deep sea. A submarine 
 - **Optimality check:** in Safe, Tight and None modes, the route cost equals h\* at the start cell (36.5 on sea #1).
 - **Admissibility of Safe:** every move costs at least 0.5 fuel and changes the Manhattan distance by at most 1, so 0.5 × Manhattan can never exceed the true cost, and it never drops by more than a step costs. It is both admissible and consistent.
 - **Admissibility of Tight:** a move along one axis changes only that axis's distance, by 1, and costs at least the cheapest move in that direction, so the sum over the axes can never exceed the true cost. It is also consistent. After every new sea or change of w, the game checks h ≤ h\* at every cell for Safe and Tight; a failure raises an alarm in the cockpit.
+- **Detections as a constraint:** a headless test compares A\* with a plain Dijkstra over (cell, detections) on 150 random small seas, with w = 0, 1, 3 and 0 to 2 detections already taken. Safe, Tight and None match it every time, Bold is never cheaper, and no route reaches a third detection. The constraint changed the best cost in 28 of them.
 - **Decoration stays out of the search:** the fish, jellyfish, manta rays, turtles, clownfish, seahorses, octopuses and the companion fish are not in the navigation grid. They only read the grid to keep clear of rock, so routes, costs and node counts do not depend on them.
 - **Visible failure in Bold:** closed nodes are never reopened, so Bold's suboptimal routes show up instead of being silently repaired.
 
@@ -89,8 +90,9 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - The world is a grid of 3 m cubic cells (40 × 14 × 36). The submarine occupies one cell and faces north, east, south or west.
 - `←` `→` turn 90° and **cost no fuel**. `↑` moves forward one cell; `E` / `Q` move up / down one cell.
 - **Fuel per move:** 1 normally, **0.5 with the current, 2 against it**, plus 1 when entering a kelp forest.
-- **Sonar:** each time you enter a cell covered by sonar, you are detected once. The mission fails after 3 detections or when you run out of fuel.
-- **Golden beacons** outside the porthole mark the route A\* found. They dim further ahead and grow larger at turns. Press `Space` to take the advised next step.
+- **Sonar:** each time you enter a cell covered by sonar, you are detected once. The mission fails after 3 detections, or when the fuel left is less than the least fuel any way to the drop-off needs (the game tells you as soon as that happens, instead of waiting for the tank to run dry).
+- **Golden beacons** outside the porthole mark the route A\* found. They dim further ahead and grow larger at turns. Press `Space` to take the advised next step. The route never includes a third detection. If it would need more fuel than is left while a cheaper way still gets there, A\* switches to the least-fuel route and says so.
+- **The drop-off** is marked by two gold rings turning on the seabed and sparks spiralling up a column of light, visible from across the sea and faintly through rock. Delivering sets off a burst of light and a rating of up to three stars: delivered, never detected, and a route within 5% of the cheapest one from the start (priced with the w you started with).
 
 ---
 
@@ -98,7 +100,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 
 | | |
 |---|---|
-| **State** | The submarine's cell. Heading is left out because turning is free. |
+| **State** | The submarine's cell and how many times it has been detected so far (0, 1 or 2). Heading is left out because turning is free. A move that would be the third detection is not an edge. |
 | **Neighbours** | 6-connected: east, west, north, south, up, down. Rock and shipwreck cells are blocked. |
 | **Step cost** | `fuel(a → b) + w × [b is covered by sonar]`, with sonar weight w set from 0 to 8 by a dial |
 | **h: Safe** | `0.5 × Manhattan distance`. Never overestimates, so A\* returns an optimal route. |
@@ -110,10 +112,12 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 **Implementation details** (in [`source/src/game.js`](source/src/game.js)):
 
 - The open list is a preallocated binary heap with lazy deletion. Closed nodes are never reopened.
+- States are (cell, detections), 3 × 20,160 of them. A state is skipped when the same cell has already been reached with fewer detections for no more cost, since everything reachable from it is reachable from that one at the same cost. Without this rule Safe expanded 6,306 states on sea #1 instead of 3,479.
+- Every h ignores the detection count, so it estimates a looser problem and stays admissible and consistent. h\* comes from a reverse Dijkstra over the states; the cockpit shows it at the current detection count.
 - Ties on f go to the node with the smaller h, the one closer to the goal.
 - Open cells come from the scene's density field. A cell is open water if its central 2.25 m core is all water, and two neighbouring cells connect only if the face between them is open too.
 
-**Complexity.** The grid has V = 40 × 14 × 36 = 20,160 cells, and each has at most 6 neighbours, so E ≤ 6V. With a binary heap, A\*'s worst case matches Dijkstra's: O((V + E) log V) time and O(V) memory. With a consistent heuristic, A\* never expands more nodes than Dijkstra, and a more accurate heuristic expands fewer: on sea #1, Tight expands 2,676 cells and Safe 3,506, against Dijkstra's 5,196, out of 20,160. Memory is the main limit, since A\* stores every node it generates.
+**Complexity.** The grid has 40 × 14 × 36 = 20,160 cells, and with 3 detection levels the search has V = 60,480 states, each with at most 6 neighbours, so E ≤ 6V. With a binary heap, A\*'s worst case matches Dijkstra's: O((V + E) log V) time and O(V) memory. With a consistent heuristic, A\* never expands more nodes than Dijkstra, and a more accurate heuristic expands fewer: on sea #1, Tight expands 2,676 states and Safe 3,479, against Dijkstra's 5,168, out of 60,480. Memory is the main limit, since A\* stores every node it generates.
 
 ---
 
@@ -124,6 +128,7 @@ Open [`index.html`](index.html) in **Chrome or Edge**. The game needs **WebGPU**
 - **Fuel gauge** and three **sonar warning lamps**.
 - **Minimap** (`T`, top-down, heading up): rock, kelp, sonar range, current arrows, the route, and the direction of the goal on the current layer.
 - **Tactical map** (`M`): the whole operating area, north up, with the search, the route and, in comparison mode, all four h modes' routes. `Y` overlays the h / h\* heat map.
+- **Sonar on the maps:** a station covers a ball, but the maps show one layer. Each station's reach is marked by a single dashed circle; the cells it actually covers on your layer are tinted red (over the search marks), so near the top or bottom of the ball the red patch is much smaller than the circle, and above or below it there is none. Right after you move up or down, ▼n / ▲n shows for a moment how many layers below or above you each station sits. Flying over a station is a legal way past it, and A\* often does it.
 - **Top switches and dials:** sonar weight w, h mode, show search, map and minimap, take the advised step, restart, and generate a new sea.
 - **Replay and comparison panels:** `F` replays the search one expansion at a time; `B` shows route cost, nodes expanded and time for every h mode from the current cell.
 - **Atmosphere:** sonar sweeps spread as red shells from each station. When you are detected, the porthole flashes red and beeps. Drifting particles show the current, and the hull shakes when you face into it.
@@ -195,6 +200,7 @@ cd source
 npm install
 npm run build            # writes ../index.html (minified)
 npm run build:readable   # unminified, easier to debug
+npm test                 # headless check of the search (test/astar.test.mjs)
 ```
 
 | File | Contents |

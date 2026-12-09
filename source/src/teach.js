@@ -70,7 +70,7 @@ function cmpRun(reps) {
     const R = CMP.res[m]; R.found = GM.planned; R.cost = GM.pCost; R.exp = GM.pExp; R.steps = max(0, GM.path.length - 1); R.ms = best;
     CMP.len[m] = GM.path.length; CMP.path[m].set(GM.path);
   }
-  GM.hm = hm0; aStar(GM.pos); // the pilot's own plan back (same search, same marks)
+  GM.hm = hm0; plan(); // the pilot's own plan back (same search, same marks)
   if (keep) RP.gen = sGen;
   CMP.hs = hStar[GM.pos];
 }

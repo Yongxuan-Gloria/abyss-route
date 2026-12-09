@@ -8,11 +8,15 @@
 <style>
 /* The class on <body> is the state of the page:
    l = loading, m = menu, g = in the scene (g p while the mouse is captured), l e = failed to start */
-html { background: #03131c; }
+:root {
+  --cy: #7ff3ff; --cy2: #19c3d6; --ink: #e8fbff; --bg: #03131c; --gold: #ffc35a;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+html { background: var(--bg); }
 body {
   position: fixed; top: 0; left: 0; width: 100%; height: 100%; margin: 0; overflow: hidden;
-  background: radial-gradient(#0b3a4d, #03131c 70%);
-  font: 700 clamp(13px, .7vw + .9vh, 36px)/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8fbff;
+  background: radial-gradient(#0b3a4d, var(--bg) 70%);
+  font: 600 clamp(12px, .45vw + .6vh, 19px)/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
   -webkit-user-select: none; user-select: none;
 }
 /* a phone held upright gets the whole page turned on its side, so the scene is always landscape */
@@ -29,106 +33,154 @@ body:not(.g) canvas { filter: blur(1vmax) brightness(.5); transform: scale(1.06)
 #u { cursor: default; }
 .l canvas { opacity: 0; }
 
-/* menu: the loading bar and the buttons share one grid cell, so nothing jumps when they swap */
+/* menu: scrolls when the window is too short for it (it is centred when it fits), over a faint sonar grid and scanlines */
 #m {
-  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: min(2.2em, 6vmin);
-  padding: 1em 1em 4.5em; text-align: center; background: radial-gradient(#03131c00 30%, #03131ccc);
+  position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden auto; padding: 1.6em 1.6em 1.2em;
+  background:
+    repeating-linear-gradient(#7ff3ff07 0 1px, #0000 1px 3px),
+    linear-gradient(#7ff3ff0c 1px, #0000 1px) 0 0 / 3.2em 3.2em,
+    linear-gradient(90deg, #7ff3ff0c 1px, #0000 1px) 0 0 / 3.2em 3.2em,
+    radial-gradient(#03131c00 25%, #03131ce6);
   transition: opacity .5s, visibility .5s;
 }
 .g #m, .m #l, .l #g { opacity: 0; visibility: hidden; }
-h1 {
-  margin: 0; font: 900 4em/1.1 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .06em; text-transform: uppercase;
-  color: #0000; background: linear-gradient(#fff 25%, #7ff3ff 60%, #14a9c4);
-  -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 .06em .2em #000c);
-}
+#fr { margin: auto; width: min(68em, 100%); display: grid; gap: 1.5em; }
 p { margin: 0; }
-#a { display: grid; width: 34em; max-width: 100%; }
-#t { margin-top: -.6em; color: #7ff3ff; letter-spacing: .2em; font-size: 1.05em; }
-#r { padding: 1em 1.4em; border-radius: .7em; background: #03131cb3; font-weight: 500; text-align: left; line-height: 1.7; }
-#r b { color: #ffc35a; }
-#a > * { grid-area: 1/1; transition: opacity .8s, visibility .8s; }
-#s, #w, #q, #k, #h { font-size: .8em; letter-spacing: .12em; text-transform: uppercase; }
-#w { margin-top: 1.2em; color: #7ff3ff; text-wrap: balance; }
 
-/* loading bar */
+/* status strip along the top */
+#sb {
+  display: flex; justify-content: space-between; gap: 1em; padding-bottom: .7em; border-bottom: 1px solid #7ff3ff2e;
+  font: 600 .72em var(--mono); letter-spacing: .22em; text-transform: uppercase; color: #7ff3ffb0;
+}
+#sb span:first-child::before {
+  content: ""; display: inline-block; width: .6em; height: .6em; margin-right: .7em; border-radius: 50%;
+  background: #6dffb0; box-shadow: 0 0 .7em #6dffb0; vertical-align: .05em; animation: blink 2s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: .35; } }
+
+/* title: a sonar ping behind it and a light that runs along the letters */
+#hd { position: relative; display: grid; justify-items: center; gap: .5em; padding: .4em 0 .2em; text-align: center; isolation: isolate; }
+#hd::before, #hd::after {
+  content: ""; position: absolute; left: 50%; top: 45%; width: 16em; height: 16em; margin: -8em 0 0 -8em; z-index: -1;
+  border: 1px solid #7ff3ff55; border-radius: 50%; animation: ping 4s cubic-bezier(.2, .6, .3, 1) infinite; pointer-events: none;
+}
+#hd::after { animation-delay: 2s; }
+@keyframes ping { from { transform: scale(.15); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
+h1 {
+  margin: 0; font: 900 3.7em/1.05 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .14em; text-transform: uppercase;
+  color: #0000; background: linear-gradient(105deg, #14a9c4 0%, #7ff3ff 30%, #fff 42%, #7ff3ff 54%, #14a9c4 80%, #7ff3ff 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; filter: drop-shadow(0 0 .25em #19c3d680) drop-shadow(0 .06em .2em #000c);
+  animation: sheen 7s linear infinite;
+}
+@keyframes sheen { to { background-position: -250% 0; } }
+#t { font: 600 .82em var(--mono); letter-spacing: .32em; text-transform: uppercase; color: var(--cy); text-wrap: balance; }
+
+/* panels: dark glass with a thin edge and corner brackets */
+.hud { position: relative; padding: 1.1em 1.35em; background: linear-gradient(#072a3acc, #03131ce0); box-shadow: inset 0 0 0 1px #7ff3ff26, 0 1em 2.5em #0008; }
+.hud::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(var(--cy) 0 0) 0 0 / 1em 2px, linear-gradient(var(--cy) 0 0) 0 0 / 2px 1em,
+    linear-gradient(var(--cy) 0 0) 100% 0 / 1em 2px, linear-gradient(var(--cy) 0 0) 100% 0 / 2px 1em,
+    linear-gradient(var(--cy) 0 0) 0 100% / 1em 2px, linear-gradient(var(--cy) 0 0) 0 100% / 2px 1em,
+    linear-gradient(var(--cy) 0 0) 100% 100% / 1em 2px, linear-gradient(var(--cy) 0 0) 100% 100% / 2px 1em;
+  background-repeat: no-repeat; opacity: .85;
+}
+.cap { display: block; margin-bottom: .75em; font: 600 .7em var(--mono); letter-spacing: .28em; text-transform: uppercase; color: #7ff3ffb8; }
+
+/* loading and the buttons share one grid cell, so nothing jumps when they swap */
+#a { display: grid; }
+#a > * { grid-area: 1/1; transition: opacity .8s, visibility .8s; }
+#l { justify-self: center; width: min(40em, 100%); text-align: center; }
+#s, #w { font: 600 .78em var(--mono); letter-spacing: .2em; text-transform: uppercase; }
+#w { margin-top: 1.2em; color: var(--cy); text-wrap: balance; }
 #p {
-  height: .5em; margin: .4em 0 1em; overflow: hidden; border-radius: 1em; background: #03131c;
-  box-shadow: 0 0 0 2px #7ff3ff80, 0 0 1.5em #14a9c4;
+  height: .45em; margin: .4em 0 1em; overflow: hidden; background: var(--bg);
+  box-shadow: 0 0 0 1px #7ff3ff80, 0 0 1.5em #14a9c4;
 }
 #b {
   display: block; height: 100%; background: linear-gradient(90deg, #14a9c4, #9ff6ff);
   transform: scaleX(0); transform-origin: 0; will-change: transform;
 }
 .e #p { visibility: hidden; }
-.e #s { font-size: 1.1em; letter-spacing: 0; text-transform: none; color: #ffb3a8; }
+.e #s { font: 600 1.1em/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: 0; text-transform: none; color: #ffb3a8; }
 /* failed to start: what to check, and two ways to try again */
-#x { display: none; margin-top: 1em; padding: 1em 1.4em; border-radius: .7em; background: #03131cd9; font-weight: 500; text-align: left; line-height: 1.6; }
+#x { display: none; margin-top: 1em; font-weight: 500; text-align: left; line-height: 1.6; }
 .e #x { display: block; }
 #x ol { margin: .6em 0; padding-left: 1.3em; }
-#x b { color: #ffc35a; }
-#x code { color: #7ff3ff; font: 600 1em ui-monospace, Consolas, monospace; }
+#x b { color: var(--gold); }
+#x code { color: var(--cy); font: 600 1em var(--mono); }
 #x p:last-child { display: flex; gap: .8em; margin-top: .8em; }
+
+/* two columns: mission and actions on the left, controls on the right */
+#g { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.5em; align-items: start; }
+#gl { display: grid; gap: 1.1em; }
+@media (max-width: 900px) { #g { grid-template-columns: 1fr; } #sb span:nth-child(2) { display: none; } }
+#r { font-weight: 500; line-height: 1.65; }
+#r b { color: var(--gold); font-weight: 700; }
+
+/* buttons: outlined glass; the dive button is the one lit */
+button, a {
+  position: relative; display: flex; align-items: center; justify-content: center; gap: .6em; padding: .8em 1.2em;
+  border: 0; border-radius: .25em; background: #062a39d9; box-shadow: inset 0 0 0 1px #7ff3ff59;
+  font: 700 .9em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .14em; text-transform: uppercase; text-decoration: none;
+  color: var(--ink); cursor: pointer; transition: transform .12s, filter .12s, box-shadow .2s, background .2s;
+}
+button:hover, a:hover { background: #0b3d50e6; box-shadow: inset 0 0 0 1px var(--cy), 0 0 1.2em #7ff3ff40; }
+button:active, a:active { transform: translateY(.08em); filter: brightness(.9); }
+:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+#d {
+  overflow: hidden; padding: .85em; font-size: 1.4em; letter-spacing: .45em; color: #02202a;
+  background: linear-gradient(90deg, #19c3d6, #9ff6ff 50%, #19c3d6); box-shadow: 0 0 2em #19c3d699, inset 0 -.15em #0003;
+}
+#d:hover { filter: brightness(1.08); box-shadow: 0 0 2.8em #19c3d6cc, inset 0 -.15em #0003; }
+#d::before {
+  content: ""; position: absolute; inset: 0 auto 0 -40%; width: 30%; transform: skewX(-20deg);
+  background: linear-gradient(90deg, #fff0, #ffffffa0, #fff0); animation: shine 3.5s ease-in-out infinite;
+}
+@keyframes shine { 0%, 55% { left: -40%; } 100% { left: 120%; } }
+#d::after {
+  content: "Enter ⏎"; position: absolute; right: 1.1em; padding: .2em .45em; border-radius: .25em;
+  font: 600 .42em var(--mono); letter-spacing: .15em; color: #02303d; box-shadow: inset 0 0 0 1px #02303d66;
+}
 /* demo row under the dive button, and the note after an automatic quality drop */
 #y { display: flex; gap: .6em; }
 #y button { flex: 1; }
-#y #v { flex: .9; background: #03131cb3; color: #e8fbff; font-size: .8em; }
-#y #v.on { box-shadow: inset 0 0 0 2px #7ff3ff; }
+#v::before { content: ""; width: .55em; height: .55em; border-radius: 50%; background: #7ff3ff40; }
+#v.on::before { background: #6dffb0; box-shadow: 0 0 .6em #6dffb0; }
 #n { color: #ffd27a; font-size: .85em; }
 
-/* buttons */
-button, a {
-  display: flex; align-items: center; justify-content: center; gap: .6em; padding: .8em 1.4em; border: 0;
-  border-radius: .5em; background: #fff; box-shadow: inset 0 -.2em #0003, 0 .3em 1em #0009;
-  font: 800 1em/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; letter-spacing: .08em; text-decoration: none;
-  color: #03222d; cursor: pointer; transition: transform .12s, filter .12s;
-}
-button:hover, a:hover { transform: translateY(-.12em); filter: brightness(1.15); }
-button:active, a:active { transform: translateY(.1em); filter: brightness(.9); }
-:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
-#g { display: grid; gap: min(1.2em, 3.5vmin); }
-#d {
-  padding: .9em; background: linear-gradient(#9ff6ff, #19c3d6); font-size: 1.3em;
-  box-shadow: inset 0 -.2em #0003, 0 0 2em #19c3d6b3;
-}
-
-/* GitHub and Ko-fi: always at the bottom of the menu, in their own colours */
-#f { position: absolute; left: 0; right: 0; bottom: 1.2em; font-size: .7em; font-weight: 500; color: #7ff3ffaa; }
-
-/* dark plates under the dive button: detail level, list of controls, touch hint */
-#q, #k, #h { padding: 1em 1.6em; border-radius: .7em; background: #03131cb3; }
-
-/* detail level: three buttons in a row, the current one lit */
-#q { display: flex; align-items: center; gap: .4em; padding: .4em; }
-#q span { flex: 1; color: #7ff3ff; }
-#q button { flex: 1.2; padding: .7em 0; background: none; box-shadow: none; color: #e8fbff; }
-#q button:hover { background: #7ff3ff33; }
-#q .on { background: linear-gradient(#9ff6ff, #19c3d6); box-shadow: inset 0 -.2em #0003; color: #03222d; pointer-events: none; }
+/* detail level: a segmented switch, the current level lit */
+#q { display: flex; align-items: center; gap: .3em; padding: .35em .35em .35em 1.1em; }
+#q span { flex: 1; font: 600 .72em var(--mono); letter-spacing: .28em; text-transform: uppercase; color: #7ff3ffb8; }
+#q button { flex: 1.2; padding: .65em 0; background: none; box-shadow: none; }
+#q button:hover { background: #7ff3ff22; }
+#q .on { background: linear-gradient(#9ff6ff, #19c3d6); color: #03222d; pointer-events: none; }
 
 /* list of controls: two groups, key caps right-aligned against their labels */
-#k { display: flex; justify-content: center; gap: 2em; text-align: left; }
-#k p { display: grid; grid-template-columns: auto auto; align-content: start; align-items: center; gap: .55em .9em; }
-#k p + p { padding-left: 2em; border-left: 2px solid #7ff3ff40; }
+#kg { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: .55em 1.6em; }
+#k p { display: grid; grid-template-columns: auto 1fr; align-content: start; align-items: center; gap: .55em .8em; font-size: .8em; letter-spacing: .1em; text-transform: uppercase; }
 #k i { display: flex; justify-self: end; align-items: center; gap: .25em; font-style: normal; }
 #k b {
-  min-width: 1.1em; padding: .2em .5em; border-radius: .35em; background: #e8fbff;
-  box-shadow: inset 0 -.15em #0004; color: #03222d; text-align: center;
+  min-width: 1.25em; padding: .18em .45em; border-radius: .25em; background: #0a3142; box-shadow: inset 0 0 0 1px #7ff3ff70, inset 0 -.15em #0006, 0 0 .6em #7ff3ff1f;
+  font: 700 .95em var(--mono); color: #d6fbff; text-align: center; text-transform: none;
 }
-#h { display: none; }
-@media (pointer: coarse), (max-height: 30em) {
-  #k { display: none; }
-}
-@media (pointer: coarse) {
-  #h { display: block; }
-}
+#k small { display: block; margin-top: 1em; padding-top: .7em; border-top: 1px solid #7ff3ff1f; font: 500 .72em var(--mono); letter-spacing: .12em; color: #7ff3ff99; }
+@media (pointer: coarse) { #k { display: none; } }
+
+/* credit, under everything */
+#f { padding-top: .8em; border-top: 1px solid #7ff3ff1f; text-align: center; font: 500 .7em var(--mono); letter-spacing: .08em; color: #7ff3ff8c; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
 
 /* in the scene: a small menu button (hidden while the mouse is captured, Esc does the same) and the stats line */
 #o {
   position: absolute; top: .6em; right: .6em; display: none; padding: .3em .6em; background: #03222dd9;
-  box-shadow: inset 0 0 0 2px #7ff3ff, 0 .3em 1em #0009; font-size: 1.3em; color: #e8fbff; opacity: .8;
+  box-shadow: inset 0 0 0 2px var(--cy), 0 .3em 1em #0009; font-size: 1.3em; color: var(--ink); opacity: .8;
 }
 
 #i {
-  position: absolute; top: 1em; left: 1.2em; margin: 0; font: .8em/1.6 ui-monospace, Consolas, monospace;
+  position: absolute; top: 1em; left: 1.2em; margin: 0; font: .8em/1.6 var(--mono);
   white-space: pre-wrap; text-shadow: 0 1px 4px #000; pointer-events: none;
 }
 </style>
@@ -137,47 +189,61 @@ button:active, a:active { transform: translateY(.1em); filter: brightness(.9); }
 <canvas id=c></canvas>
 <canvas id=u></canvas>
 <div id=m>
-  <h1>Abyss Route</h1>
-  <p id=t>CS5800 final project · A* plans the submarine's route</p>
-  <div id=a>
-    <div id=l><div id=p><i id=b></i></div><p id=s>Diving…</p><p id=w hidden>Best experienced in Google Chrome</p>
-      <div id=x>
-        <p>This project draws the sea with <b>WebGPU</b>, and this browser could not start it. To fix it:</p>
-        <ol>
-          <li>Use the latest <b>Google Chrome</b> or <b>Microsoft Edge</b> (version 113 or newer) on Windows, macOS or ChromeOS.</li>
-          <li>Turn on hardware acceleration: Settings → System → <i>Use graphics acceleration when available</i>, then restart the browser.</li>
-          <li>Type <code>chrome://gpu</code> (Edge: <code>edge://gpu</code>) into the address bar: <i>WebGPU</i> should say <i>Hardware accelerated</i>.
-            If it says disabled or blocklisted, update the graphics driver; on Linux, turn on <code>chrome://flags/#enable-unsafe-webgpu</code>.</li>
-        </ol>
-        <p><button onclick="location.reload()">Try again</button><button onclick="try{localStorage.abyssal='2'}catch(e){}location.reload()">Try again at Low quality</button></p>
-      </div></div>
-    <div id=g>
-      <p id=r>Pilot the submarine and deliver the cargo to the <b>drop-off</b>. Turning is free; moving one cell forward, up or down burns fuel
-        (0.5 riding a current, 2 against it, +1 through kelp). Every entry into a <b>sonar zone</b> is a detection: 3 detections or an empty tank and the mission fails.
-        The <b>golden beacons</b> are the route A* plans, with cost = fuel + w × sonar cells entered.</p>
-      <button id=d>Dive</button>
-      <p id=n hidden></p>
-      <p id=y><button id=z>Demo · A* autopilot</button><button id=v class=on>h-mode tour: on</button></p>
-      <p id=q><span>Quality</span><button>Low</button><button>Medium</button><button>High</button></p>
-      <div id=k>
-        <p>
-          <i><b>←</b><b>→</b></i>Turn 90°
-          <i><b>↑</b></i>Forward one cell
-          <i><b>E</b><b>Q</b></i>Rise / dive
-          <i><b>Space</b></i>Take A*'s next step
-        </p>
-        <p>
-          <i><b>1</b><b>2</b><b>3</b></i>h mode
-          <i><b>[</b><b>]</b></i>Sonar weight w
-          <i><b>M</b></i>Tactical map
-          <i><b>F</b><b>B</b></i>Replay / compare
-          <i><b>Z</b></i>Demo
-          <i><b>Esc</b></i>Menu
-        </p>
+  <div id=fr>
+    <p id=sb><span>Nav computer online</span><span>A* route planner</span><span>Grid 40 × 14 × 36 · WebGPU</span></p>
+    <div id=hd>
+      <h1>Abyss Route</h1>
+      <p id=t>CS5800 final project · A* plans the submarine's route</p>
+    </div>
+    <div id=a>
+      <div id=l><div id=p><i id=b></i></div><p id=s>Diving…</p><p id=w hidden>Best experienced in Google Chrome</p>
+        <div id=x class=hud>
+          <p>This project draws the sea with <b>WebGPU</b>, and this browser could not start it. To fix it:</p>
+          <ol>
+            <li>Use the latest <b>Google Chrome</b> or <b>Microsoft Edge</b> (version 113 or newer) on Windows, macOS or ChromeOS.</li>
+            <li>Turn on hardware acceleration: Settings → System → <i>Use graphics acceleration when available</i>, then restart the browser.</li>
+            <li>Type <code>chrome://gpu</code> (Edge: <code>edge://gpu</code>) into the address bar: <i>WebGPU</i> should say <i>Hardware accelerated</i>.
+              If it says disabled or blocklisted, update the graphics driver; on Linux, turn on <code>chrome://flags/#enable-unsafe-webgpu</code>.</li>
+          </ol>
+          <p><button onclick="location.reload()">Try again</button><button onclick="try{localStorage.abyssal='2'}catch(e){}location.reload()">Try again at Low quality</button></p>
+        </div></div>
+      <div id=g>
+        <div id=gl>
+          <p id=r class=hud><span class=cap>// Mission briefing</span>Pilot the submarine and deliver the cargo to the <b>drop-off</b>. Turning is free; moving one cell forward, up or down burns fuel
+            (0.5 riding a current, 2 against it, +1 through kelp). Every entry into a <b>sonar zone</b> is a detection: the third one ends the mission,
+            and so does too little fuel left to reach the drop-off. The <b>golden beacons</b> are the route A* plans, with cost = fuel + w × sonar cells entered;
+            it never includes a third detection.</p>
+          <button id=d>Dive</button>
+          <p id=n hidden></p>
+          <p id=y><button id=z>Demo · A* autopilot</button><button id=v class=on>h-mode tour: on</button></p>
+          <p id=q class=hud><span>Quality</span><button>Low</button><button>Medium</button><button>High</button></p>
+        </div>
+        <div id=k class=hud>
+          <span class=cap>// Controls</span>
+          <div id=kg>
+            <p>
+              <i><b>←</b><b>→</b></i>Turn 90°
+              <i><b>↑</b></i>Forward one cell
+              <i><b>E</b><b>Q</b></i>Rise / dive
+              <i><b>Space</b></i>Take A*'s next step
+              <i><b>R</b><b>N</b></i>Restart / new sea
+              <i><b>Z</b></i>Demo
+            </p>
+            <p>
+              <i><b>1</b><b>2</b><b>3</b><b>4</b></i>h mode
+              <i><b>[</b><b>]</b></i>Sonar weight w
+              <i><b>M</b><b>T</b></i>Map / minimap
+              <i><b>F</b><b>B</b></i>Replay / compare
+              <i><b>Y</b></i>h / h* heat map
+              <i><b>Esc</b></i>Menu
+            </p>
+          </div>
+          <small>Press H in the cockpit for every key</small>
+        </div>
       </div>
     </div>
+    <p id=f>Scene based on Abyssal Garden (MIT license, © 2026 Maksymilian Dendura)</p>
   </div>
-  <p id=f>Scene based on Abyssal Garden (MIT license, © 2026 Maksymilian Dendura)</p>
 </div>
 <pre id=i></pre>
 <script>

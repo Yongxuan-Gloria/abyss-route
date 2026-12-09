@@ -852,16 +852,35 @@ struct VO { @builtin(position) cp: vec4f, @location(0) q: vec2f, @location(1) c:
     s = .04;
     let v = g.gv.xyz; let sp = length(v);
     if (sp > .05) { let u = v / sp; ax = normalize(cross(u, p - g.cam.xyz)); ay = u * (1. + sp * 3.); }
+  } else if (kind == 5.) { // drop-off ring: rgb = radius, height above the floor, spin
+    let an = (fr + t * .12 * b.b) * 6.2832;
+    p = a.xyz + vec3f(cos(an) * b.r, b.g, sin(an) * b.r);
+    c = vec3f(2.4, 1.6, .45) * (.75 + .25 * sin(t * 2.4 - fr * 12.566));
+  } else if (kind == 6.) { // drop-off sparks rising in a slow spiral: rgb = angle, radius, height
+    let ph = fract(t / 4.5 + fr * 3.7);
+    let an = b.r + t * .7 + ph * 2.;
+    p = a.xyz + vec3f(cos(an) * b.g * (1. - .4 * ph), ph * b.b, sin(an) * b.g * (1. - .4 * ph));
+    c = mix(vec3f(2.6, 1.7, .5), vec3f(.5, 2., 1.7), ph) * (1. - ph) * ss(0., .06, ph);
+    s = a.w * (1. - .5 * ph);
+  } else if (kind == 7.) { // delivery burst: a.w = when it started, rgb = direction
+    let e = t - a.w; let f = clamp(e / 2.8, 0., 1.);
+    p = a.xyz + b.rgb * (7. * (1. - (1. - f) * (1. - f)));
+    s = .12 * (1. - f) + .03;
+    c = mix(vec3f(3., 2.2, .8), vec3f(.6, 2.2, 1.9), f) * (1. - f) * step(0., e);
   }
   let d = distance(p, g.cam.xyz);
   if (kind == 0.) { c *= ss(42., 10., d); } else if (kind == 3.) { c *= ss(4., 12., d) * ss(60., 22., d); } else if (kind < 3.5) { c *= mix(.15, 1., ss(70., 14., d)); }
+  else if (kind > 4.5) { // the drop-off stays in sight from across the sea, and steps aside when the camera is right at it
+    c *= mix(.45, 1., ss(110., 20., d)) * select(ss(2., 5., d), ss(.6, 2.2, d), kind == 7.);
+  }
   let w = p + (ax * q.x + ay * q.y) * s;
   o.cp = g.vp * vec4f(w, 1.); o.q = q; o.c = c; o.k = kind; o.vd = dot(w - g.cam.xyz, g.fwd.xyz);
   return o;
 }
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   let zf = g.fwd.w / max(textureLoad(tDp, vec2i(i.cp.xy), 0), 1e-6);
-  let vis = ss(-.15, .3, zf - i.vd);
+  var vis = ss(-.15, .3, zf - i.vd);
+  if (i.k > 4.5 && i.k < 6.5) { vis = max(vis, .28); } // the drop-off beacon shows faintly through rock
   if (vis <= 0.) { discard; }
   let r2 = dot(i.q, i.q);
   var a = exp(-r2 * 7.) * 1.4 + exp(-r2 * 2.) * .22;
